@@ -300,16 +300,20 @@ function renderEventsBar() {
 
     return (
       `<span class="event-chip">` +
-        `<span class="event-impact ${impactClass}">${impactLabel}</span>` +
-        `<span>${escapeHtml(timeStr)} (${cd})</span>` +
-        `<strong>${escapeHtml(ev.title)}</strong>` +
+        `<span class="event-chip-head">` +
+          `<span class="event-impact ${impactClass}">${impactLabel}</span>` +
+          `<span class="event-time">${escapeHtml(timeStr)} (${cd})</span>` +
+        `</span>` +
+        `<strong class="event-name">${escapeHtml(ev.title)}</strong>` +
         metaHtml +
       `</span>`
     );
   });
 
   el.classList.remove("is-hidden");
-  el.innerHTML = `<span class="events-title">${titleText}:</span>` + chips.join("");
+  el.innerHTML =
+    `<span class="events-title">${titleText}</span>` +
+    `<div class="events-track">${chips.join("")}</div>`;
 }
 
 function klinesSignature() {
