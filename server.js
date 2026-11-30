@@ -101,7 +101,7 @@ async function handleApi(req, res, urlObj) {
   if (pathname === '/api/calendar') {
     const events = await db
       .collection('calendar_events')
-      .find({}, { projection: { _id: 0, updatedAt: 0 } })
+      .find({ country: '美国', importance: { $gte: 4 } }, { projection: { _id: 0, updatedAt: 0 } })
       .sort({ time: 1 })
       .toArray();
     return sendJson(res, 200, { events });

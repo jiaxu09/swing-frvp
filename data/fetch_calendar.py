@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Fetch macro economic calendar from WallstreetCN public API and save US
-important events (importance >= 2) atomically to data/calendar_events.json
+important events (importance >= 4) atomically to data/calendar_events.json
 as a static fallback alongside live browser polling.
 """
 
@@ -31,7 +31,7 @@ def main():
     for ev in items:
         country = ev.get("country") or ""
         importance = int(ev.get("importance") or 0)
-        if country != "美国" or importance < 2:
+        if country != "美国" or importance < 4:
             continue
         pub_sec = ev.get("public_date")
         if not pub_sec:

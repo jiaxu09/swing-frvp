@@ -40,6 +40,7 @@ const TF_STEP_MS = {
   "1w": 7 * 24 * 3600 * 1000,
 };
 const EXTEND_RIGHT_BARS = 15;
+const MIN_EVENT_IMPORTANCE = 4;
 
 const state = {
   symbols: [],
@@ -204,7 +205,7 @@ async function loadCalendarEvents() {
       const payload = await res.json();
       const items = (payload && payload.data && payload.data.items) || [];
       state.calendarEvents = items
-        .filter((ev) => ev.country === "美国" && Number(ev.importance || 0) >= 2 && ev.public_date)
+        .filter((ev) => ev.country === "美国" && Number(ev.importance || 0) >= MIN_EVENT_IMPORTANCE && ev.public_date)
         .map((ev) => ({
           id: ev.id,
           title: ev.title || ev.event || "",
@@ -225,7 +226,10 @@ async function loadCalendarEvents() {
 
   try {
     const payload = await fetchJsonWithFallback(CALENDAR_URL, STATIC_CALENDAR_URL);
-    state.calendarEvents = Array.isArray(payload.events) ? payload.events : [];
+    const events = Array.isArray(payload.events) ? payload.events : [];
+    state.calendarEvents = events.filter(
+      (ev) => ev.country === "美国" && Number(ev.importance || 0) >= MIN_EVENT_IMPORTANCE
+    );
   } catch (err) {
     console.warn("Calendar fallback load skipped:", err.message);
   }
@@ -264,14 +268,14 @@ function renderEventsBar() {
   const recentStart = now - 6 * 3600 * 1000;
 
   const relevant = state.calendarEvents.filter(
-    (e) => e.country === "美国" && Number(e.importance || 0) >= 2
+    (e) => e.country === "美国" && Number(e.importance || 0) >= MIN_EVENT_IMPORTANCE
   );
   const aroundNow = relevant.filter((e) => e.time >= recentStart && e.time <= windowEnd);
 
   let titleText = "美国重要事件(近6h~未来24h)";
   let list = aroundNow;
   if (list.length === 0) {
-    const nextHigh = relevant.find((e) => e.time > now && e.importance >= 3) || relevant.find((e) => e.time > now);
+    const nextHigh = relevant.find((e) => e.time > now);
     if (!nextHigh) {
       el.classList.add("is-hidden");
       el.innerHTML = "";
@@ -282,9 +286,10 @@ function renderEventsBar() {
   }
 
   const chips = list.map((ev) => {
-    const isHigh = Number(ev.importance) >= 3;
+    const imp = Number(ev.importance || 0);
+    const isHigh = imp >= MIN_EVENT_IMPORTANCE;
     const impactClass = isHigh ? "is-high" : "is-medium";
-    const impactLabel = isHigh ? `${ev.importance}★` : "2★";
+    const impactLabel = `${imp}★`;
     const timeStr = NZ_TICK_FORMATTER_TIME.format(new Date(ev.time));
     const cd = formatCountdown(ev.time - now);
 
