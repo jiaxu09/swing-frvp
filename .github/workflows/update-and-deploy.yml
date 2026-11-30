@@ -50,14 +50,17 @@ jobs:
           python3 data/fetch_calendar.py || echo "Calendar fetch skipped"
 
       - name: Sync klines, FRVP & calendar to MongoDB
-        if: ${{ secrets.MONGODB_URL != '' }}
         env:
           MONGODB_URL: ${{ secrets.MONGODB_URL }}
         run: |
-          node scripts/save_klines_to_mongo.js
-          node scripts/compute_frvp.js
-          if [ -f data/calendar_events.json ]; then
-            cat data/calendar_events.json | node scripts/save_calendar_to_mongo.js || echo "Calendar Mongo sync skipped"
+          if [ -n "${MONGODB_URL:-}" ]; then
+            node scripts/save_klines_to_mongo.js
+            node scripts/compute_frvp.js
+            if [ -f data/calendar_events.json ]; then
+              cat data/calendar_events.json | node scripts/save_calendar_to_mongo.js || echo "Calendar Mongo sync skipped"
+            fi
+          else
+            echo "MONGODB_URL secret not set, skipping MongoDB sync"
           fi
 
       - name: Commit updated data files
