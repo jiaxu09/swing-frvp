@@ -70,6 +70,7 @@ jobs:
           git add data/
           if ! git diff --staged --quiet; then
             git commit -m "chore(data): auto-update klines, FRVP & calendar [skip ci]"
+            git pull --rebase -X theirs origin main
             git push
           fi
 
@@ -80,6 +81,9 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: '.'
+
+      - name: Wait for artifact metadata propagation
+        run: sleep 5
 
       - name: Deploy to GitHub Pages
         id: deployment
