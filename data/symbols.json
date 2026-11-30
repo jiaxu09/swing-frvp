@@ -1,0 +1,78 @@
+[
+  {
+    "id": "BTC",
+    "label": "BTC/USDT (Binance Spot)",
+    "source": "binance",
+    "symbol": "BTCUSDT"
+  },
+  {
+    "id": "XYZ100",
+    "label": "XYZ100 / 纳指100 (CME NQ=F)",
+    "source": "yahoo",
+    "symbol": "NQ=F",
+    "includePrePost": false
+  },
+  {
+    "id": "SP500",
+    "label": "SP500 / 标普500 (CME ES=F)",
+    "source": "yahoo",
+    "symbol": "ES=F",
+    "includePrePost": false
+  },
+  {
+    "id": "GOLD",
+    "label": "GOLD / 黄金 (COMEX GC=F)",
+    "source": "yahoo",
+    "symbol": "GC=F",
+    "includePrePost": false
+  },
+  {
+    "id": "SILVER",
+    "label": "SILVER / 白银 (COMEX SI=F)",
+    "source": "yahoo",
+    "symbol": "SI=F",
+    "includePrePost": false
+  },
+  {
+    "id": "CL",
+    "label": "CL / WTI 原油 (NYMEX CL=F)",
+    "source": "yahoo",
+    "symbol": "CL=F",
+    "includePrePost": false
+  },
+  {
+    "id": "NVDA",
+    "label": "NVDA / 英伟达 (Nasdaq)",
+    "source": "yahoo",
+    "symbol": "NVDA",
+    "includePrePost": false
+  },
+  {
+    "id": "GOOGL",
+    "label": "GOOGL / 谷歌 (Nasdaq)",
+    "source": "yahoo",
+    "symbol": "GOOGL",
+    "includePrePost": false
+  },
+  {
+    "id": "MU",
+    "label": "MU / 美光 (Nasdaq)",
+    "source": "yahoo",
+    "symbol": "MU",
+    "includePrePost": false
+  },
+  {
+    "id": "SOXL",
+    "label": "SOXL / 半导体3x ETF (NYSE)",
+    "source": "yahoo",
+    "symbol": "SOXL",
+    "includePrePost": false
+  },
+  {
+    "id": "QQQ",
+    "label": "QQQ / 纳指100 ETF (Nasdaq)",
+    "source": "yahoo",
+    "symbol": "QQQ",
+    "includePrePost": false
+  }
+]

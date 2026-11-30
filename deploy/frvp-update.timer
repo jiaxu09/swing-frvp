@@ -1,0 +1,10 @@
+[Unit]
+Description=Update BTC Klines Every 4h Right After Candle Close (UTC)
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:00:30 UTC
+Persistent=true
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

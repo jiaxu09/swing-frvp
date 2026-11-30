@@ -1,0 +1,12 @@
+[Unit]
+Description=BTC Klines 4h Update (Binance Spot + Weekly Aggregation)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jiaxu/Projects/FRVP
+ExecStart=/bin/bash /home/jiaxu/Projects/FRVP/scripts/update_data.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=frvp-update

@@ -1,0 +1,19 @@
+[Unit]
+Description=FRVP & Swing Trendlines Web Server (MongoDB-backed)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jiaxu/Projects/FRVP
+Environment=HOST=127.0.0.1
+Environment=PORT=8000
+ExecStart=/usr/bin/env node /home/jiaxu/Projects/FRVP/server.js
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=frvp-web
+
+[Install]
+WantedBy=default.target

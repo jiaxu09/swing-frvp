@@ -1,0 +1,83 @@
+name: Update Data & Deploy Pages
+
+on:
+  schedule:
+    # Run 1 minute after every 4h UTC candle close (00:01, 04:01, 08:01, 12:01, 16:01, 20:01 UTC)
+    - cron: '1 0,4,8,12,16,20 * * *'
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'data/**'
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: false
+
+jobs:
+  update-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Fetch latest klines and macro calendar
+        run: |
+          python3 data/fetch_klines.py --months 12 --outdir data
+          python3 data/fetch_calendar.py || echo "Calendar fetch skipped"
+
+      - name: Sync klines, FRVP & calendar to MongoDB
+        if: ${{ secrets.MONGODB_URL != '' }}
+        env:
+          MONGODB_URL: ${{ secrets.MONGODB_URL }}
+        run: |
+          node scripts/save_klines_to_mongo.js
+          node scripts/compute_frvp.js
+          if [ -f data/calendar_events.json ]; then
+            cat data/calendar_events.json | node scripts/save_calendar_to_mongo.js || echo "Calendar Mongo sync skipped"
+          fi
+
+      - name: Commit updated data files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if ! git diff --staged --quiet; then
+            git commit -m "chore(data): auto-update klines, FRVP & calendar [skip ci]"
+            git push
+          fi
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
