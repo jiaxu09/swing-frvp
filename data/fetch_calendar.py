@@ -18,7 +18,7 @@ WSCN_URL = "https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas?start={start
 def main():
     out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calendar_events.json")
     now_sec = int(time.time())
-    start_sec = now_sec - 24 * 3600
+    start_sec = now_sec
     end_sec = now_sec + 7 * 24 * 3600
 
     url = WSCN_URL.format(start=start_sec, end=end_sec)
@@ -34,7 +34,7 @@ def main():
         if country != "美国" or importance < 4:
             continue
         pub_sec = ev.get("public_date")
-        if not pub_sec:
+        if not pub_sec or int(pub_sec) <= now_sec:
             continue
         events.append({
             "id": ev.get("id"),

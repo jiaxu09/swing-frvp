@@ -150,9 +150,10 @@ fun MainScreen(viewModel: MainViewModel) {
             FrvpSummaryStrip(frvp = state.frvp, layers = state.layers)
         }
 
-        if (state.calendarEvents.isNotEmpty()) {
+        val activeEvents = state.calendarEvents.filter { it.time > System.currentTimeMillis() }
+        if (activeEvents.isNotEmpty()) {
             CalendarStrip(
-                events = state.calendarEvents,
+                events = activeEvents,
                 onClick = { showEventsSheet = true },
             )
         }
@@ -176,7 +177,7 @@ fun MainScreen(viewModel: MainViewModel) {
             onDismissRequest = { showEventsSheet = false },
             containerColor = FrvpColors.Surface,
         ) {
-            EventsSheetContent(events = state.calendarEvents)
+            EventsSheetContent(events = state.calendarEvents.filter { it.time > System.currentTimeMillis() })
         }
     }
 }

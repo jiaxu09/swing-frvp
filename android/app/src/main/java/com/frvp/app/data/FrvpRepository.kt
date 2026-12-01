@@ -115,8 +115,9 @@ class FrvpRepository(context: Context) {
                 forceRefresh,
             )
             val payload = json.decodeFromString<CalendarPayload>(raw)
+            val nowMs = System.currentTimeMillis()
             payload.events
-                .filter { it.country == "美国" && it.importance >= 4 }
+                .filter { it.country == "美国" && it.importance >= 4 && it.time > nowMs }
                 .sortedBy { it.time }
         } catch (_: Exception) {
             emptyList()

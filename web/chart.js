@@ -196,8 +196,9 @@ function escapeHtml(str) {
 }
 
 async function loadCalendarEvents() {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const startSec = nowSec - 12 * 3600;
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const startSec = nowSec;
   const endSec = nowSec + 7 * 24 * 3600;
   try {
     const res = await fetch(`${WSCN_CALENDAR_URL}?start=${startSec}&end=${endSec}`, { cache: "no-store" });
@@ -205,7 +206,10 @@ async function loadCalendarEvents() {
       const payload = await res.json();
       const items = (payload && payload.data && payload.data.items) || [];
       state.calendarEvents = items
-        .filter((ev) => ev.country === "美国" && Number(ev.importance || 0) >= MIN_EVENT_IMPORTANCE && ev.public_date)
+        .filter((ev) => {
+          const t = Number(ev.public_date || 0) * 1000;
+          return ev.country === "美国" && Number(ev.importance || 0) >= MIN_EVENT_IMPORTANCE && t > nowMs;
+        })
         .map((ev) => ({
           id: ev.id,
           title: ev.title || ev.event || "",
@@ -227,8 +231,9 @@ async function loadCalendarEvents() {
   try {
     const payload = await fetchJsonWithFallback(CALENDAR_URL, STATIC_CALENDAR_URL);
     const events = Array.isArray(payload.events) ? payload.events : [];
+    const fallbackNow = Date.now();
     state.calendarEvents = events.filter(
-      (ev) => ev.country === "美国" && Number(ev.importance || 0) >= MIN_EVENT_IMPORTANCE
+      (ev) => ev.country === "美国" && Number(ev.importance || 0) >= MIN_EVENT_IMPORTANCE && Number(ev.time || 0) > fallbackNow
     );
   } catch (err) {
     console.warn("Calendar fallback load skipped:", err.message);
@@ -265,14 +270,13 @@ function renderEventsBar() {
 
   const now = Date.now();
   const windowEnd = now + 24 * 3600 * 1000;
-  const recentStart = now - 6 * 3600 * 1000;
 
   const relevant = state.calendarEvents.filter(
-    (e) => e.country === "美国" && Number(e.importance || 0) >= MIN_EVENT_IMPORTANCE
+    (e) => e.country === "美国" && Number(e.importance || 0) >= MIN_EVENT_IMPORTANCE && e.time > now
   );
-  const aroundNow = relevant.filter((e) => e.time >= recentStart && e.time <= windowEnd);
+  const aroundNow = relevant.filter((e) => e.time <= windowEnd);
 
-  let titleText = "美国重要事件(近6h~未来24h)";
+  let titleText = "美国重要事件(未来24h)";
   let list = aroundNow;
   if (list.length === 0) {
     const nextHigh = relevant.find((e) => e.time > now);
