@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -68,12 +71,14 @@ private val NZ_SHORT_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US)
 fun MainScreen(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsState()
     var showLayersSheet by remember { mutableStateOf(false) }
+    var showEventsSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(FrvpColors.Background)
             .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         TopControlsBar(
             state = state,
@@ -146,7 +151,10 @@ fun MainScreen(viewModel: MainViewModel) {
         }
 
         if (state.calendarEvents.isNotEmpty()) {
-            CalendarStrip(events = state.calendarEvents)
+            CalendarStrip(
+                events = state.calendarEvents,
+                onClick = { showEventsSheet = true },
+            )
         }
     }
 
@@ -160,6 +168,15 @@ fun MainScreen(viewModel: MainViewModel) {
                 isBtc = state.selectedSymbolId == FrvpRepository.FRVP_SYMBOL,
                 onUpdate = viewModel::updateLayers,
             )
+        }
+    }
+
+    if (showEventsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showEventsSheet = false },
+            containerColor = FrvpColors.Surface,
+        ) {
+            EventsSheetContent(events = state.calendarEvents)
         }
     }
 }
@@ -369,25 +386,101 @@ private fun FrvpSummaryStrip(
 }
 
 @Composable
-private fun CalendarStrip(events: List<CalendarEvent>) {
+private fun CalendarStrip(
+    events: List<CalendarEvent>,
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(FrvpColors.SurfaceVariant)
+            .clickable { onClick() }
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Text(
+            text = "宏观事件 (${events.size}) ▴",
+            color = FrvpColors.Accent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
         events.take(12).forEach { ev ->
             val timeStr = NZ_SHORT_FMT.format(Instant.ofEpochMilli(ev.time))
             Text(
                 text = "[$timeStr] ${ev.title}",
-                color = FrvpColors.TextSecondary,
-                fontSize = 11.sp,
+                color = FrvpColors.TextPrimary,
+                fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .background(FrvpColors.Surface, RoundedCornerShape(6.dp))
+                    .border(1.dp, FrvpColors.Border, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun EventsSheetContent(events: List<CalendarEvent>) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = "美国重要宏观事件 (${events.size})",
+            color = FrvpColors.TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(10.dp))
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(380.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(events) { ev ->
+                val timeStr = NZ_SHORT_FMT.format(Instant.ofEpochMilli(ev.time))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(FrvpColors.Background, RoundedCornerShape(8.dp))
+                        .border(1.dp, FrvpColors.Border, RoundedCornerShape(8.dp))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = "$timeStr NZT",
+                        color = FrvpColors.Accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = ev.title,
+                        color = FrvpColors.TextPrimary,
+                        fontSize = 14.sp,
+                    )
+                    val meta = buildList {
+                        if (ev.forecast.isNotBlank()) add("预期: ${ev.forecast}${ev.unit}")
+                        if (ev.previous.isNotBlank()) add("前值: ${ev.previous}${ev.unit}")
+                        if (ev.actual.isNotBlank()) add("公布: ${ev.actual}${ev.unit}")
+                    }
+                    if (meta.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = meta.joinToString("  ·  "),
+                            color = FrvpColors.TextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 

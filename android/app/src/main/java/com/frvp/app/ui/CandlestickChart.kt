@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
@@ -211,96 +212,108 @@ fun CandlestickChart(
                 tIdx += timeStep
             }
 
-            // Candlesticks
-            val bodyW = (barW * 0.68f).coerceIn(2f, 26f)
-            for (i in firstVisBar..lastVisBar) {
-                val k = klines[i]
-                val x = slotToX(i)
-                val isUp = k.close >= k.open
-                val color = if (isUp) FrvpColors.CandleUp else FrvpColors.CandleDown
-                val yHigh = priceToY(k.high)
-                val yLow = priceToY(k.low)
-                val yOpen = priceToY(k.open)
-                val yClose = priceToY(k.close)
+            // Clip main plot area so candles, trendlines, pivots, and FRVP lines never spill into axes
+            clipRect(left = 0f, top = 0f, right = chartW, bottom = chartH) {
+                // Candlesticks
+                val bodyW = (barW * 0.68f).coerceIn(2f, 26f)
+                for (i in firstVisBar..lastVisBar) {
+                    val k = klines[i]
+                    val x = slotToX(i)
+                    val isUp = k.close >= k.open
+                    val color = if (isUp) FrvpColors.CandleUp else FrvpColors.CandleDown
+                    val yHigh = priceToY(k.high)
+                    val yLow = priceToY(k.low)
+                    val yOpen = priceToY(k.open)
+                    val yClose = priceToY(k.close)
 
-                drawLine(
-                    color = color,
-                    start = Offset(x, yHigh),
-                    end = Offset(x, yLow),
-                    strokeWidth = (barW * 0.14f).coerceIn(1.5f, 3.5f),
-                )
-                val topY = min(yOpen, yClose)
-                val rectH = (kotlin.math.abs(yClose - yOpen)).coerceAtLeast(2f)
-                drawRect(
-                    color = color,
-                    topLeft = Offset(x - bodyW / 2f, topY),
-                    size = Size(bodyW, rectH),
-                )
-            }
-
-            // Trendlines
-            val timeToSlot = HashMap<Long, Int>(displayGrid.size)
-            displayGrid.forEachIndexed { idx, t -> timeToSlot[t] = idx }
-
-            for (tf in Timeframe.entries) {
-                val tl = trendlines[tf] ?: continue
-                val strokeW = when (tf) {
-                    Timeframe.TF_4H -> 2.5f
-                    Timeframe.TF_1D -> 4.0f
-                    Timeframe.TF_1W -> 5.5f
-                }
-                if (layers.isUpperVisible(tf) && tl.upper != null && tl.upper.points.size >= 2) {
-                    drawTrendlinePath(
-                        points = tl.upper.points.mapNotNull { pt ->
-                            timeToSlot[pt.time]?.let { slot -> Offset(slotToX(slot), priceToY(pt.value)) }
-                        },
-                        color = when (tf) {
-                            Timeframe.TF_4H -> FrvpColors.Tf4hUpper
-                            Timeframe.TF_1D -> FrvpColors.Tf1dUpper
-                            Timeframe.TF_1W -> FrvpColors.Tf1wUpper
-                        },
-                        strokeWidth = strokeW,
-                        chartW = chartW,
-                        chartH = chartH,
+                    drawLine(
+                        color = color,
+                        start = Offset(x, yHigh),
+                        end = Offset(x, yLow),
+                        strokeWidth = (barW * 0.14f).coerceIn(1.5f, 3.5f),
+                    )
+                    val topY = min(yOpen, yClose)
+                    val rectH = (kotlin.math.abs(yClose - yOpen)).coerceAtLeast(2f)
+                    drawRect(
+                        color = color,
+                        topLeft = Offset(x - bodyW / 2f, topY),
+                        size = Size(bodyW, rectH),
                     )
                 }
-                if (layers.isLowerVisible(tf) && tl.lower != null && tl.lower.points.size >= 2) {
-                    drawTrendlinePath(
-                        points = tl.lower.points.mapNotNull { pt ->
-                            timeToSlot[pt.time]?.let { slot -> Offset(slotToX(slot), priceToY(pt.value)) }
-                        },
-                        color = when (tf) {
-                            Timeframe.TF_4H -> FrvpColors.Tf4hLower
-                            Timeframe.TF_1D -> FrvpColors.Tf1dLower
-                            Timeframe.TF_1W -> FrvpColors.Tf1wLower
-                        },
-                        strokeWidth = strokeW,
-                        chartW = chartW,
-                        chartH = chartH,
-                    )
-                }
-            }
 
-            // Pivot markers on display timeframe
-            if (layers.showPivots) {
-                val pivots = trendlines[displayTf]?.pivots.orEmpty()
-                for (p in pivots) {
-                    val slot = timeToSlot[p.time] ?: continue
-                    if (slot < firstVisBar || slot > lastVisBar) continue
-                    val x = slotToX(slot)
-                    if (p.type == PivotType.H) {
-                        val y = (priceToY(p.price) - 14f).coerceAtLeast(24f)
-                        markerTextPaint.color = android.graphics.Color.parseColor("#F85149")
-                        drawContext.canvas.nativeCanvas.drawText("▼H", x, y, markerTextPaint)
-                    } else {
-                        val y = (priceToY(p.price) + 28f).coerceAtMost(chartH - 6f)
-                        markerTextPaint.color = android.graphics.Color.parseColor("#3FB950")
-                        drawContext.canvas.nativeCanvas.drawText("▲L", x, y, markerTextPaint)
+                // Trendlines (unclamped coordinates inside clipRect so slope stays exact on pan/zoom)
+                val timeToSlot = HashMap<Long, Int>(displayGrid.size)
+                displayGrid.forEachIndexed { idx, t -> timeToSlot[t] = idx }
+
+                for (tf in Timeframe.entries) {
+                    val tl = trendlines[tf] ?: continue
+                    val strokeW = when (tf) {
+                        Timeframe.TF_4H -> 2.5f
+                        Timeframe.TF_1D -> 4.0f
+                        Timeframe.TF_1W -> 5.5f
+                    }
+                    if (layers.isUpperVisible(tf) && tl.upper != null && tl.upper.points.size >= 2) {
+                        drawTrendlinePath(
+                            points = tl.upper.points.mapNotNull { pt ->
+                                timeToSlot[pt.time]?.let { slot -> Offset(slotToX(slot), priceToY(pt.value)) }
+                            },
+                            color = when (tf) {
+                                Timeframe.TF_4H -> FrvpColors.Tf4hUpper
+                                Timeframe.TF_1D -> FrvpColors.Tf1dUpper
+                                Timeframe.TF_1W -> FrvpColors.Tf1wUpper
+                            },
+                            strokeWidth = strokeW,
+                        )
+                    }
+                    if (layers.isLowerVisible(tf) && tl.lower != null && tl.lower.points.size >= 2) {
+                        drawTrendlinePath(
+                            points = tl.lower.points.mapNotNull { pt ->
+                                timeToSlot[pt.time]?.let { slot -> Offset(slotToX(slot), priceToY(pt.value)) }
+                            },
+                            color = when (tf) {
+                                Timeframe.TF_4H -> FrvpColors.Tf4hLower
+                                Timeframe.TF_1D -> FrvpColors.Tf1dLower
+                                Timeframe.TF_1W -> FrvpColors.Tf1wLower
+                            },
+                            strokeWidth = strokeW,
+                        )
+                    }
+                }
+
+                // Pivot markers on display timeframe
+                if (layers.showPivots) {
+                    val pivots = trendlines[displayTf]?.pivots.orEmpty()
+                    for (p in pivots) {
+                        val slot = timeToSlot[p.time] ?: continue
+                        if (slot < firstVisBar || slot > lastVisBar) continue
+                        val x = slotToX(slot)
+                        if (p.type == PivotType.H) {
+                            val y = (priceToY(p.price) - 14f).coerceAtLeast(24f)
+                            markerTextPaint.color = android.graphics.Color.parseColor("#F85149")
+                            drawContext.canvas.nativeCanvas.drawText("▼H", x, y, markerTextPaint)
+                        } else {
+                            val y = (priceToY(p.price) + 28f).coerceAtMost(chartH - 6f)
+                            markerTextPaint.color = android.graphics.Color.parseColor("#3FB950")
+                            drawContext.canvas.nativeCanvas.drawText("▲L", x, y, markerTextPaint)
+                        }
+                    }
+                }
+
+                // Crosshair
+                crosshairIdx?.let { cIdx ->
+                    if (cIdx in klines.indices) {
+                        val x = slotToX(cIdx)
+                        val y = priceToY(klines[cIdx].close).coerceIn(0f, chartH)
+                        if (x in 0f..chartW) {
+                            val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+                            drawLine(FrvpColors.TextSecondary, Offset(x, 0f), Offset(x, chartH), 1.5f, pathEffect = dash)
+                            drawLine(FrvpColors.TextSecondary, Offset(0f, y), Offset(chartW, y), 1.5f, pathEffect = dash)
+                        }
                     }
                 }
             }
 
-            // FRVP horizontal price lines
+            // FRVP horizontal price lines + right-axis price tags
             for (tf in Timeframe.entries) {
                 if (!layers.isFrvpVisible(tf)) continue
                 val snap = frvp[tf] ?: continue
@@ -316,19 +329,6 @@ fun CandlestickChart(
                 if (layers.showFrvpHL) {
                     drawFrvpLine(snap.top, "$tfTag ${snap.highStrength.firstOrNull() ?: 'W'}H", lineColor.copy(alpha = 0.7f), 1.8f, dashed = true, chartW, chartH, ::priceToY, tagTextPaint)
                     drawFrvpLine(snap.bottom, "$tfTag ${snap.lowStrength.firstOrNull() ?: 'W'}L", lineColor.copy(alpha = 0.7f), 1.8f, dashed = true, chartW, chartH, ::priceToY, tagTextPaint)
-                }
-            }
-
-            // Crosshair
-            crosshairIdx?.let { cIdx ->
-                if (cIdx in klines.indices) {
-                    val x = slotToX(cIdx)
-                    val y = priceToY(klines[cIdx].close).coerceIn(0f, chartH)
-                    if (x in 0f..chartW) {
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
-                        drawLine(FrvpColors.TextSecondary, Offset(x, 0f), Offset(x, chartH), 1.5f, pathEffect = dash)
-                        drawLine(FrvpColors.TextSecondary, Offset(0f, y), Offset(chartW, y), 1.5f, pathEffect = dash)
-                    }
                 }
             }
 
@@ -369,14 +369,11 @@ private fun DrawScope.drawTrendlinePath(
     points: List<Offset>,
     color: Color,
     strokeWidth: Float,
-    chartW: Float,
-    chartH: Float,
 ) {
     if (points.size < 2) return
     val path = Path()
     points.forEachIndexed { idx, pt ->
-        val clamped = Offset(pt.x.coerceIn(-200f, chartW + 200f), pt.y.coerceIn(-400f, chartH + 400f))
-        if (idx == 0) path.moveTo(clamped.x, clamped.y) else path.lineTo(clamped.x, clamped.y)
+        if (idx == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
     }
     drawPath(
         path = path,
