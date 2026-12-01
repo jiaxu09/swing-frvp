@@ -3,22 +3,22 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist monochrome FRVP bars inside 108x108 safe zone -->
+    <!-- Minimalist monochrome FRVP bars scaled comfortably inside safe zone -->
     <path
         android:fillColor="#80F0F6FC"
-        android:pathData="M26,37.5h12a2.25,2.25 0 0,1 0,4.5h-12a2.25,2.25 0 0,1 0,-4.5z" />
+        android:pathData="M34,42.2h9a1.6,1.6 0 0,1 0,3.2h-9a1.6,1.6 0 0,1 0,-3.2z" />
     <path
         android:fillColor="#FFF0F6FC"
-        android:pathData="M26,51.5h21a2.5,2.5 0 0,1 0,5h-21a2.5,2.5 0 0,1 0,-5z" />
+        android:pathData="M34,52.2h15a1.8,1.8 0 0,1 0,3.6h-15a1.8,1.8 0 0,1 0,-3.6z" />
     <path
         android:fillColor="#80F0F6FC"
-        android:pathData="M26,66h12a2.25,2.25 0 0,1 0,4.5h-12a2.25,2.25 0 0,1 0,-4.5z" />
+        android:pathData="M34,62.6h9a1.6,1.6 0 0,1 0,3.2h-9a1.6,1.6 0 0,1 0,-3.2z" />
 
     <!-- Minimalist monochrome Swing geometric polyline -->
     <path
         android:strokeColor="#FFF0F6FC"
-        android:strokeWidth="5.5"
+        android:strokeWidth="4"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M46,72 L59,39 L69,58 L81,35" />
+        android:pathData="M48.2,67 L57.6,43.2 L64.8,56.9 L73.4,40.3" />
 </vector>

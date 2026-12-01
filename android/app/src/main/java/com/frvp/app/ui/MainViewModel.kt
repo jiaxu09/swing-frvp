@@ -32,7 +32,7 @@ data class LayerVisibility(
     val lower1w: Boolean = true,
     val frvp1w: Boolean = true,
     val showPivots: Boolean = true,
-    val showFrvpHL: Boolean = false,
+    val showFrvpHL: Boolean = true,
 ) {
     fun isUpperVisible(tf: Timeframe): Boolean = when (tf) {
         Timeframe.TF_4H -> upper4h
