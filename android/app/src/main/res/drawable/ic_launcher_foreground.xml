@@ -3,69 +3,22 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Safe zone is roughly 24..84 on 108x108 canvas -->
-    <!-- Subtle FRVP histogram bars on the left -->
+    <!-- Minimalist monochrome FRVP bars inside 108x108 safe zone -->
     <path
-        android:fillColor="#5938BDF8"
-        android:pathData="M24,35h10v4.5h-10z" />
+        android:fillColor="#80F0F6FC"
+        android:pathData="M26,37.5h12a2.25,2.25 0 0,1 0,4.5h-12a2.25,2.25 0 0,1 0,-4.5z" />
     <path
-        android:fillColor="#8C38BDF8"
-        android:pathData="M24,43h15v4.5h-15z" />
+        android:fillColor="#FFF0F6FC"
+        android:pathData="M26,51.5h21a2.5,2.5 0 0,1 0,5h-21a2.5,2.5 0 0,1 0,-5z" />
     <path
-        android:fillColor="#FFF59E0B"
-        android:pathData="M24,51h24v5h-24z" />
-    <path
-        android:fillColor="#7338BDF8"
-        android:pathData="M24,59.5h13v4.5h-13z" />
-    <path
-        android:fillColor="#4D38BDF8"
-        android:pathData="M24,67.5h8v4.5h-8z" />
+        android:fillColor="#80F0F6FC"
+        android:pathData="M26,66h12a2.25,2.25 0 0,1 0,4.5h-12a2.25,2.25 0 0,1 0,-4.5z" />
 
-    <!-- Minimalist candlesticks -->
+    <!-- Minimalist monochrome Swing geometric polyline -->
     <path
-        android:strokeColor="#FFF85149"
-        android:strokeWidth="2.4"
-        android:strokeLineCap="round"
-        android:pathData="M51,38 L51,64" />
-    <path
-        android:fillColor="#FFF85149"
-        android:pathData="M47.5,43h7v14h-7z" />
-
-    <path
-        android:strokeColor="#FF3FB950"
-        android:strokeWidth="2.4"
-        android:strokeLineCap="round"
-        android:pathData="M63,34 L63,59" />
-    <path
-        android:fillColor="#FF3FB950"
-        android:pathData="M59.5,40h7v13h-7z" />
-
-    <path
-        android:strokeColor="#FF3FB950"
-        android:strokeWidth="2.4"
-        android:strokeLineCap="round"
-        android:pathData="M75,27 L75,50" />
-    <path
-        android:fillColor="#FF3FB950"
-        android:pathData="M71.5,32h7v12h-7z" />
-
-    <!-- Swing trendline connecting pivots -->
-    <path
-        android:strokeColor="#FF38BDF8"
-        android:strokeWidth="3"
+        android:strokeColor="#FFF0F6FC"
+        android:strokeWidth="5.5"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M30,71 L51,63 L76,30" />
-
-    <!-- Pivot nodes -->
-    <path
-        android:fillColor="#FF0D1117"
-        android:strokeColor="#FF38BDF8"
-        android:strokeWidth="2.2"
-        android:pathData="M51,63 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
-    <path
-        android:fillColor="#FF0D1117"
-        android:strokeColor="#FF38BDF8"
-        android:strokeWidth="2.2"
-        android:pathData="M75,31 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+        android:pathData="M46,72 L59,39 L69,58 L81,35" />
 </vector>
