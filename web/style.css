@@ -945,6 +945,15 @@ main {
   .exch-bal-row {
     padding: 2px 0;
   }
+  /* The sidebar is narrow (340-380px); the FRVP panel's 3-column grid
+     (designed for the old full-width bottom dock) overflows text here.
+     Stack the per-timeframe cards vertically instead. */
+  #frvp-panel {
+    grid-template-columns: 1fr;
+  }
+  .frvp-card-metrics {
+    gap: 4px 8px;
+  }
 }
 
 @media (min-width: 1440px) {
