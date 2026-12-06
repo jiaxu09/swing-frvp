@@ -1580,7 +1580,7 @@ async function main() {
     } catch (err) {
       console.warn("Auto-refresh check failed:", err.message);
     }
-  }, 60 * 1000);
+  }, 3 * 60 * 1000);
 
   // Fast-poll WallstreetCN during active data-release windows (15s) to catch actual values ASAP.
   setInterval(async () => {

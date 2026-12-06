@@ -10,6 +10,32 @@ const ROOT_DIR = __dirname;
 const WEB_DIR = path.join(ROOT_DIR, 'web');
 
 const VALID_TIMEFRAMES = new Set(['1h', '4h', '1d', '1w']);
+
+// Only fetch enough recent history per timeframe to render the chart —
+// avoids reading the entire table (which was blowing through the D1 daily
+// read quota) on every 60s auto-refresh poll.
+const KLINES_WINDOW_MS = {
+  '1h': 120 * 24 * 3600 * 1000,   // ~120 days of hourly candles
+  '4h': 240 * 24 * 3600 * 1000,   // ~240 days of 4h candles
+  '1d': 1000 * 24 * 3600 * 1000,  // ~3 years of daily candles
+  '1w': 3000 * 24 * 3600 * 1000,  // ~8 years of weekly candles
+};
+
+// Tiny in-memory cache so repeated polls within the TTL window are served
+// without hitting D1 again. Keyed by a caller-provided cache key.
+const RESPONSE_CACHE_TTL_MS = 30 * 1000;
+const responseCache = new Map();
+
+async function cachedQuery(cacheKey, sql, params = []) {
+  const now = Date.now();
+  const cached = responseCache.get(cacheKey);
+  if (cached && now - cached.ts < RESPONSE_CACHE_TTL_MS) {
+    return cached.rows;
+  }
+  const rows = await d1.query(sql, params);
+  responseCache.set(cacheKey, { rows, ts: now });
+  return rows;
+}
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -121,7 +147,7 @@ async function handleApi(req, res, urlObj) {
   }
 
   if (pathname === '/api/symbols') {
-    const rows = await d1.query('SELECT id, symbol, source FROM symbols ORDER BY sort_order ASC');
+    const rows = await cachedQuery('symbols', 'SELECT id, symbol, source FROM symbols ORDER BY sort_order ASC');
     return sendJson(res, 200, rows);
   }
 
@@ -131,9 +157,10 @@ async function handleApi(req, res, urlObj) {
     if (!symbol || !VALID_TIMEFRAMES.has(tf)) {
       return sendError(res, 400, 'Invalid symbol or tf parameter');
     }
-    const rows = await d1.query(
-      'SELECT time, open, high, low, close, volume, close_time FROM klines WHERE symbol = ? AND timeframe = ? ORDER BY time ASC',
-      [symbol, tf]
+    const rows = await cachedQuery(
+      `klines:${symbol}:${tf}`,
+      'SELECT time, open, high, low, close, volume, close_time FROM klines WHERE symbol = ? AND timeframe = ? AND time >= ? ORDER BY time ASC',
+      [symbol, tf, Date.now() - KLINES_WINDOW_MS[tf]]
     );
     return sendJson(res, 200, rows);
   }
@@ -144,9 +171,10 @@ async function handleApi(req, res, urlObj) {
     if (!symbol || !VALID_TIMEFRAMES.has(tf)) {
       return sendError(res, 400, 'Invalid symbol or tf parameter');
     }
-    const rows = await d1.query(
-      'SELECT time, vah, val, poc FROM frvp_snapshots WHERE symbol = ? AND timeframe = ? ORDER BY time ASC',
-      [symbol, tf]
+    const rows = await cachedQuery(
+      `frvp:${symbol}:${tf}`,
+      'SELECT time, vah, val, poc FROM frvp_snapshots WHERE symbol = ? AND timeframe = ? AND time >= ? ORDER BY time ASC',
+      [symbol, tf, Date.now() - KLINES_WINDOW_MS[tf]]
     );
     return sendJson(res, 200, rows);
   }
@@ -185,7 +213,8 @@ async function handleApi(req, res, urlObj) {
       return sendError(res, 400, 'Invalid symbol parameter');
     }
     const freshSince = Date.now() - 2 * 60 * 60 * 1000;
-    const rows = await d1.query(
+    const rows = await cachedQuery(
+      `exbal:${symbol}`,
       'SELECT payload, updated_at FROM exchange_balances WHERE symbol = ? AND updated_at >= ?',
       [symbol, freshSince]
     );
@@ -199,7 +228,8 @@ async function handleApi(req, res, urlObj) {
       return sendError(res, 400, 'Invalid symbol parameter');
     }
     const freshSince = Date.now() - 36 * 60 * 60 * 1000;
-    const rows = await d1.query(
+    const rows = await cachedQuery(
+      `etf:${symbol}`,
       'SELECT payload, updated_at FROM etf_flows WHERE symbol = ? AND updated_at >= ?',
       [symbol, freshSince]
     );
@@ -208,7 +238,8 @@ async function handleApi(req, res, urlObj) {
   }
 
   if (pathname === '/api/calendar') {
-    const rows = await d1.query(
+    const rows = await cachedQuery(
+      'calendar',
       "SELECT id, time, country, importance, title FROM calendar_events WHERE country = '美国' AND importance >= 4 AND time > ? ORDER BY time ASC",
       [Date.now()]
     );
