@@ -954,6 +954,25 @@ main {
   .frvp-card-metrics {
     gap: 4px 8px;
   }
+  /* Same reasoning: the exchange-balances/ETF-flows side-by-side flex row
+     and their 4-column grids were designed for the old full-width bottom
+     dock. In the 340-380px sidebar they overlap/overflow. Stack them. */
+  .capital-flows-group {
+    flex-direction: column;
+  }
+  .capital-flows-group #exchange-balances-panel,
+  .capital-flows-group #etf-flows-panel {
+    flex: 1 1 auto;
+    border-right: none;
+  }
+  .capital-flows-group #exchange-balances-panel {
+    border-bottom: 1px solid var(--glass-border-subtle);
+  }
+  .exch-bal-cols,
+  .exch-bal-row {
+    grid-template-columns: 1.1fr 1fr;
+    row-gap: 2px;
+  }
 }
 
 @media (min-width: 1440px) {
