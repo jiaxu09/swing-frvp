@@ -556,14 +556,14 @@ function renderEventsBar() {
   if (!el) return;
 
   const now = Date.now();
-  const windowEnd = now + 24 * 3600 * 1000;
+  const windowEnd = now + 7 * 24 * 3600 * 1000;
 
   const relevant = state.calendarEvents.filter(
     (e) => e.country === "美国" && Number(e.importance || 0) >= MIN_EVENT_IMPORTANCE && e.time > now
   );
   const aroundNow = relevant.filter((e) => e.time <= windowEnd);
 
-  let titleText = "美国重要事件(未来24h)";
+  let titleText = "美国重要事件(未来7天)";
   let list = aroundNow;
   if (list.length === 0) {
     const nextHigh = relevant.find((e) => e.time > now);
