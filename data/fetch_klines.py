@@ -229,9 +229,12 @@ def fetch_symbol(entry: dict, data_dir: str, months: int, to_stdout: bool = Fals
     # Monday-aligned tail has at least TARGET_WEEKLY_BARS full weekly bars.
     start_1d_ms = end_ms - (TARGET_WEEKLY_BARS + 2) * 7 * MS_PER_DAY
 
+    k1h = None
     if source == "binance":
         k4h = fetch_binance_interval(raw_sym, "4h", start_4h_ms, end_ms)
         k1d = fetch_binance_interval(raw_sym, "1d", start_1d_ms, end_ms)
+        start_1h_ms = end_ms - 45 * MS_PER_DAY
+        k1h = fetch_binance_interval(raw_sym, "1h", start_1h_ms, end_ms)
     elif source == "yahoo":
         k4h = yahoo_to_4h(raw_sym, include_prepost=bool(entry.get("includePrePost", False)))
         time.sleep(REQUEST_SLEEP_SEC)
@@ -246,15 +249,20 @@ def fetch_symbol(entry: dict, data_dir: str, months: int, to_stdout: bool = Fals
 
     if to_stdout:
         payload = {"symbol": entry, "klines": {"4h": k4h, "1d": k1d, "1w": k1w}}
+        if k1h is not None:
+            payload["klines"]["1h"] = k1h
         print(json.dumps(payload, separators=(",", ":")), flush=True)
     else:
         write_json_atomic(os.path.join(out_dir, "klines_4h.json"), k4h)
         write_json_atomic(os.path.join(out_dir, "klines_1d.json"), k1d)
         write_json_atomic(os.path.join(out_dir, "klines_1w.json"), k1w)
+        if k1h is not None:
+            write_json_atomic(os.path.join(out_dir, "klines_1h.json"), k1h)
 
     last_4h = datetime.fromtimestamp(k4h[-1]["time"] / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M") if k4h else "N/A"
     log_stream = sys.stderr if to_stdout else sys.stdout
-    print(f"  [{sym_id:7s} | {source:7s} {raw_sym:7s}] 4h={len(k4h):4d} 1d={len(k1d):3d} 1w={len(k1w):2d} (last 4h: {last_4h} UTC)", file=log_stream)
+    h1_part = f" 1h={len(k1h):4d}" if k1h is not None else ""
+    print(f"  [{sym_id:7s} | {source:7s} {raw_sym:7s}] 4h={len(k4h):4d} 1d={len(k1d):3d} 1w={len(k1w):2d}{h1_part} (last 4h: {last_4h} UTC)", file=log_stream)
 
 
 def main():

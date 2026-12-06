@@ -2,14 +2,14 @@ require('dotenv').config();
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { getDb, closeDb } = require('./lib/mongo');
+const d1 = require('./lib/d1');
 
 const PORT = Number(process.env.PORT || 8000);
 const HOST = process.env.HOST || '0.0.0.0';
 const ROOT_DIR = __dirname;
 const WEB_DIR = path.join(ROOT_DIR, 'web');
 
-const VALID_TIMEFRAMES = new Set(['4h', '1d', '1w']);
+const VALID_TIMEFRAMES = new Set(['1h', '4h', '1d', '1w']);
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -33,22 +33,96 @@ function sendError(res, statusCode, message) {
   sendJson(res, statusCode, { error: message });
 }
 
+function decodeXml(value = '') {
+  return value
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/<[^>]*>/g, '').trim();
+}
+
+function readXmlTag(xml, names) {
+  for (const name of names) {
+    const match = xml.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${name}>`, 'i'));
+    if (match) return decodeXml(match[1]);
+  }
+  return '';
+}
+
+// shortcut: classify by headline only; upgrade to publisher severity tags when feeds expose them.
+function isImportantCryptoNews(item) {
+  const title = item.title || '';
+  if (/hack|exploit|breach|黑客|攻击|被盗|安全漏洞|暂停提现|停止提现|破产|资不抵债|脱锚|脱钩|挤兑|清算危机/i.test(title)) return true;
+  if (/(?:SEC|CFTC|美联储|央行|财政部|白宫|国会).{0,18}(?:批准|否决|宣布|决定|降息|加息|禁令|制裁|调查|起诉|法案|新规)|(?:批准|否决|宣布|决定|降息|加息|禁令|制裁|调查|起诉|法案|新规).{0,18}(?:SEC|CFTC|美联储|央行|财政部|白宫|国会)/i.test(title)) return true;
+  if (/ETF/i.test(title) && /(?:批准|否决|获批|驳回|首批|上市|通过)/i.test(title)) return true;
+  if (/(?:NSA|CISA|后量子|量子密码|密码学|cryptograph)/i.test(title) && /(?:威胁|风险|漏洞|攻击|联合声明|迁移|突破)/i.test(title)) return true;
+
+  const marketWide = /BTC|比特币|ETH|以太坊|加密市场|全网/i.test(title);
+  const sharpMove = /暴跌|暴涨|重挫|闪崩|急跌|急涨|大幅下跌|大幅上涨|创.{0,5}(?:新高|新低)|跌破|突破/i.test(title);
+  const hasFivePercentMove = [...title.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].some(([, value]) => Number(value) >= 5);
+  return marketWide && sharpMove && hasFivePercentMove;
+}
+
+async function getCryptoNews() {
+  const feeds = [
+    { source: 'Odaily', url: 'https://rss.odaily.news/rss/newsflash' },
+    { source: 'PANews', url: 'https://rss.panewslab.com/zh/tvsq/rss' },
+  ];
+  const results = await Promise.allSettled(feeds.map(async ({ source, url }) => {
+    const response = await fetch(url, { signal: AbortSignal.timeout(5000), headers: { 'user-agent': 'FRVP-News/1.0' } });
+    if (!response.ok) throw new Error(`${source} HTTP ${response.status}`);
+    const xml = await response.text();
+    return [...xml.matchAll(/<(item|entry)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map(([, , item]) => {
+      const title = readXmlTag(item, ['title']);
+      const linkTag = item.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i);
+      const linkAttr = item.match(/<link\b[^>]*href=["']([^"']+)["']/i);
+      const date = readXmlTag(item, ['pubDate', 'published', 'updated', 'dc:date']);
+      const publishedMs = date ? Date.parse(date) : NaN;
+      return { title, url: decodeXml(linkTag?.[1] || linkAttr?.[1] || ''), publishedAt: Number.isFinite(publishedMs) ? new Date(publishedMs).toISOString() : null, source };
+    }).filter(item => item.title && item.url);
+  }));
+  const items = results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
+  const byUrl = [...new Map(items.filter(isImportantCryptoNews).map(item => [item.url, item])).values()];
+  byUrl.sort((a, b) => Date.parse(a.publishedAt || 0) - Date.parse(b.publishedAt || 0));
+  const titleTokens = (title) => new Set((title.match(/[0-9]+(?:\.[0-9]+)?%?|[a-zA-Z]{2,}/g) || []).map(t => t.toLowerCase()));
+  const DUPLICATE_WINDOW_MS = 5 * 60 * 1000;
+  const unique = [];
+  for (const item of byUrl) {
+    const itemTime = Date.parse(item.publishedAt || 0);
+    const itemTokens = titleTokens(item.title);
+    const isDuplicate = unique.some(kept => {
+      if (Math.abs(Date.parse(kept.publishedAt || 0) - itemTime) > DUPLICATE_WINDOW_MS) return false;
+      if (!itemTokens.size) return false;
+      const keptTokens = titleTokens(kept.title);
+      const overlap = [...itemTokens].filter(t => keptTokens.has(t)).length;
+      return overlap / Math.min(itemTokens.size, keptTokens.size) >= 0.6;
+    });
+    if (!isDuplicate) unique.push(item);
+  }
+  unique.sort((a, b) => Date.parse(b.publishedAt || 0) - Date.parse(a.publishedAt || 0));
+  return { items: unique.slice(0, 30), updatedAt: new Date().toISOString(), sources: feeds.map(f => f.source), partial: results.some(result => result.status === 'rejected') };
+}
+
 async function handleApi(req, res, urlObj) {
   const { pathname, searchParams } = urlObj;
-  const db = await getDb();
+  if (pathname === '/api/news') {
+    try {
+      return sendJson(res, 200, await getCryptoNews());
+    } catch (err) {
+      return sendJson(res, 200, { items: [], sources: ['Odaily', 'PANews'], error: '快讯源暂时不可用' });
+    }
+  }
 
   if (pathname === '/api/health') {
-    await db.command({ ping: 1 });
+    await d1.query('SELECT 1 AS ok');
     return sendJson(res, 200, { ok: true });
   }
 
   if (pathname === '/api/symbols') {
-    const symbols = await db
-      .collection('symbols')
-      .find({}, { projection: { _id: 0, order: 0 } })
-      .sort({ order: 1 })
-      .toArray();
-    return sendJson(res, 200, symbols);
+    const rows = await d1.query('SELECT id, symbol, source FROM symbols ORDER BY sort_order ASC');
+    return sendJson(res, 200, rows);
   }
 
   if (pathname === '/api/klines') {
@@ -57,27 +131,11 @@ async function handleApi(req, res, urlObj) {
     if (!symbol || !VALID_TIMEFRAMES.has(tf)) {
       return sendError(res, 400, 'Invalid symbol or tf parameter');
     }
-    const colName = process.env.MONGODB_KLINES_COLLECTION || 'klines';
-    const docs = await db
-      .collection(colName)
-      .find(
-        { symbol, timeframe: tf },
-        {
-          projection: {
-            _id: 0,
-            time: 1,
-            open: 1,
-            high: 1,
-            low: 1,
-            close: 1,
-            volume: 1,
-            close_time: 1,
-          },
-        }
-      )
-      .sort({ time: 1 })
-      .toArray();
-    return sendJson(res, 200, docs);
+    const rows = await d1.query(
+      'SELECT time, open, high, low, close, volume, close_time FROM klines WHERE symbol = ? AND timeframe = ? ORDER BY time ASC',
+      [symbol, tf]
+    );
+    return sendJson(res, 200, rows);
   }
 
   if (pathname === '/api/frvp') {
@@ -86,28 +144,75 @@ async function handleApi(req, res, urlObj) {
     if (!symbol || !VALID_TIMEFRAMES.has(tf)) {
       return sendError(res, 400, 'Invalid symbol or tf parameter');
     }
-    const colName = process.env.MONGODB_FRVP_COLLECTION || 'frvp_snapshots';
-    const docs = await db
-      .collection(colName)
-      .find(
-        { symbol, timeframe: tf },
-        { projection: { _id: 0, symbol: 0, timeframe: 0 } }
-      )
-      .sort({ time: 1 })
-      .toArray();
-    return sendJson(res, 200, docs);
+    const rows = await d1.query(
+      'SELECT time, vah, val, poc FROM frvp_snapshots WHERE symbol = ? AND timeframe = ? ORDER BY time ASC',
+      [symbol, tf]
+    );
+    return sendJson(res, 200, rows);
+  }
+
+  if (pathname === '/api/ticker') {
+    const symbol = (searchParams.get('symbol') || '').trim();
+    const rows = await d1.query('SELECT id, symbol, source FROM symbols WHERE id = ?', [symbol]);
+    const sym = rows[0];
+    if (!sym) {
+      return sendError(res, 400, 'Unknown symbol');
+    }
+    try {
+      if (sym.source === 'binance') {
+        const r = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${encodeURIComponent(sym.symbol)}`);
+        if (!r.ok) throw new Error(`binance ${r.status}`);
+        const j = await r.json();
+        return sendJson(res, 200, { symbol, price: Number(j.price), ts: Date.now() });
+      }
+      if (sym.source === 'yahoo') {
+        const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym.symbol)}?interval=1m&range=1d`);
+        if (!r.ok) throw new Error(`yahoo ${r.status}`);
+        const j = await r.json();
+        const price = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
+        if (price == null) throw new Error('no price in yahoo response');
+        return sendJson(res, 200, { symbol, price: Number(price), ts: Date.now() });
+      }
+      return sendError(res, 400, `Unsupported source: ${sym.source}`);
+    } catch (err) {
+      return sendError(res, 502, `Ticker fetch failed: ${err.message}`);
+    }
+  }
+
+  if (pathname === '/api/exchange-balances') {
+    const symbol = (searchParams.get('symbol') || '').trim();
+    if (!symbol) {
+      return sendError(res, 400, 'Invalid symbol parameter');
+    }
+    const freshSince = Date.now() - 2 * 60 * 60 * 1000;
+    const rows = await d1.query(
+      'SELECT payload, updated_at FROM exchange_balances WHERE symbol = ? AND updated_at >= ?',
+      [symbol, freshSince]
+    );
+    const doc = rows[0] ? JSON.parse(rows[0].payload) : null;
+    return sendJson(res, 200, doc);
+  }
+
+  if (pathname === '/api/etf-flows') {
+    const symbol = (searchParams.get('symbol') || '').trim();
+    if (!symbol) {
+      return sendError(res, 400, 'Invalid symbol parameter');
+    }
+    const freshSince = Date.now() - 36 * 60 * 60 * 1000;
+    const rows = await d1.query(
+      'SELECT payload, updated_at FROM etf_flows WHERE symbol = ? AND updated_at >= ?',
+      [symbol, freshSince]
+    );
+    const doc = rows[0] ? JSON.parse(rows[0].payload) : null;
+    return sendJson(res, 200, doc);
   }
 
   if (pathname === '/api/calendar') {
-    const events = await db
-      .collection('calendar_events')
-      .find(
-        { country: '美国', importance: { $gte: 4 }, time: { $gt: Date.now() } },
-        { projection: { _id: 0, updatedAt: 0 } }
-      )
-      .sort({ time: 1 })
-      .toArray();
-    return sendJson(res, 200, { events });
+    const rows = await d1.query(
+      "SELECT id, time, country, importance, title FROM calendar_events WHERE country = '美国' AND importance >= 4 AND time > ? ORDER BY time ASC",
+      [Date.now()]
+    );
+    return sendJson(res, 200, { events: rows });
   }
 
   return sendError(res, 404, 'API endpoint not found');
@@ -125,7 +230,6 @@ function serveStatic(req, res, pathname) {
   const safePath = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
   const fullPath = path.join(ROOT_DIR, safePath);
 
-  // Only serve files inside web/ or root index.html
   const inWeb = fullPath.startsWith(WEB_DIR + path.sep) || fullPath === WEB_DIR;
   const isRootIndex = fullPath === path.join(ROOT_DIR, 'index.html');
   if (!inWeb && !isRootIndex) {
@@ -170,9 +274,8 @@ server.listen(PORT, HOST, () => {
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, async () => {
+  process.on(sig, () => {
     server.close();
-    await closeDb().catch(() => {});
     process.exit(0);
   });
 }

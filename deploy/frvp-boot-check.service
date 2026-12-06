@@ -1,0 +1,15 @@
+[Unit]
+Description=FRVP Boot Catch-up Sync and Liquidity Trap Email Alert
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jiaxu/Projects/FRVP
+ExecStart=/bin/bash /home/jiaxu/Projects/FRVP/scripts/on_boot_check.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=frvp-boot-check
+
+[Install]
+WantedBy=default.target

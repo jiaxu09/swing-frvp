@@ -49,18 +49,16 @@ jobs:
           python3 data/fetch_klines.py --months 12 --outdir data
           python3 data/fetch_calendar.py || echo "Calendar fetch skipped"
 
-      - name: Sync klines, FRVP & calendar to MongoDB
+      - name: Sync klines, FRVP & calendar to Cloudflare D1
         env:
-          MONGODB_URL: ${{ secrets.MONGODB_URL }}
+          CLOUDFLARE_TOKEN: ${{ secrets.CLOUDFLARE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
         run: |
-          if [ -n "${MONGODB_URL:-}" ]; then
-            node scripts/save_klines_to_mongo.js
-            node scripts/compute_frvp.js
-            if [ -f data/calendar_events.json ]; then
-              cat data/calendar_events.json | node scripts/save_calendar_to_mongo.js || echo "Calendar Mongo sync skipped"
-            fi
+          if [ -n "${CLOUDFLARE_TOKEN:-}" ]; then
+            node scripts/sync_to_d1.js
           else
-            echo "MONGODB_URL secret not set, skipping MongoDB sync"
+            echo "CLOUDFLARE_TOKEN secret not set, skipping D1 sync"
           fi
 
       - name: Commit updated data files

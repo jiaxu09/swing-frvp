@@ -10,6 +10,9 @@
 const SYMBOLS_URL = "/api/symbols";
 const STATIC_SYMBOLS_URL = "../data/symbols.json";
 const CALENDAR_URL = "/api/calendar";
+const EXCHANGE_BALANCES_URL = "/api/exchange-balances";
+const ETF_FLOWS_URL = "/api/etf-flows";
+const NEWS_URL = "/api/news";
 const STATIC_CALENDAR_URL = "../data/calendar_events.json";
 const WSCN_CALENDAR_URL = "https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas";
 const TIMEFRAMES = ["4h", "1d", "1w"];
@@ -21,6 +24,15 @@ const TF_COLORS = {
 };
 const TF_LINE_WIDTH = { "4h": 1, "1d": 2, "1w": 3 };
 const PIVOT_MARKER_COLOR = { H: "#f85149", L: "#3fb950" };
+const TRAP_MARKER_COLOR = { BULL_TRAP: "#ff9100", BEAR_TRAP: "#00bcd4" };
+const TRAP_1H_MARKER_COLOR = { BULL_TRAP: "#ffc400", BEAR_TRAP: "#18ffff" };
+
+const TRAP_PARAMS = {
+  "1h": { pivotLen: 5, reclaimBars: 6, zThresh: -10, minSweepPct: 0.006, minReclaimPct: 0.003, cooldownBars: 5 },
+  "4h": { pivotLen: 5, reclaimBars: 6, zThresh: -10, minSweepPct: 0.006, minReclaimPct: 0.003, cooldownBars: 5 },
+  "1d": { pivotLen: 5, reclaimBars: 6, zThresh: -10, minSweepPct: 0.015, minReclaimPct: 0.0075, cooldownBars: 5 },
+  "1w": { pivotLen: 3, reclaimBars: 6, zThresh: -10, minSweepPct: 0.02, minReclaimPct: 0.01, cooldownBars: 3 },
+};
 
 const FRVP_SYMBOL = "BTC";
 const FRVP_SWING_SIZE = 50;
@@ -48,13 +60,22 @@ const state = {
   klines: {},       // { "4h": [...], "1d": [...], "1w": [...] }
   frvpHistory: {},  // { "4h": [...], "1d": [...], "1w": [...] }
   calendarEvents: [],
+  cryptoNews: [],
+  cryptoNewsUpdatedAt: null,
   trendlines: {},   // { "4h": {upper, lower, pivots}, ... }
+  traps: {},        // { "4h": [...], "1d": [...], "1w": [...] }
+  traps1h: [],       // 1h-timeframe traps, shown overlaid on the 4h chart
+  klines1h: null,    // cached 1h klines fetched from Binance for the 1h-on-4h overlay
   frvp: {},         // { "4h": {...}, "1d": {...}, "1w": {...} }
   displayTf: "4h",
   chart: null,
   candleSeries: null,
   trendlineSeries: { "4h": {}, "1d": {}, "1w": {} },
   frvpPriceLines: [],
+  exchangeBalances: null,  // {exchanges:[{exchange, balance, balanceChange, balanceChangePercent, d7BalanceChange, d7BalanceChangePercent}], totalBalance, updatedAt}
+  etfFlows: null,  // BTC 现货 ETF 资金流（asOfDate, net1dUsd, net1dBtc, net7dUsd, net7dBtc, streakDays, topInflowEtfs, topOutflowEtfs）
+  livePrice: null,         // 实时价格（轮询 /api/ticker 获得）
+  livePriceLine: null,
   lastSig: "",
   replay: {
     active: false,
@@ -187,6 +208,36 @@ async function loadKlines(symbolId) {
   }
 }
 
+// 1h诱多/诱空默认勾选：首次渲染后按需拉取 1h K线并重绘标记
+async function ensure1hTrapsIfEnabled() {
+  const el = document.getElementById("toggle-1h-traps");
+  if (!el || !el.checked) return;
+  if (state.symbolId !== FRVP_SYMBOL) return;
+  if (state.traps1h && state.traps1h.length > 0) return;
+  await loadAndDetect1hTraps();
+  renderPivotMarkers();
+}
+
+async function loadAndDetect1hTraps() {
+  try {
+    const apiPath = `/api/klines?symbol=${encodeURIComponent(state.symbolId)}&tf=1h`;
+    const staticPath = `../data/${encodeURIComponent(state.symbolId)}/klines_1h.json`;
+    const klines1h = await fetchJsonWithFallback(apiPath, staticPath);
+    if (!Array.isArray(klines1h) || klines1h.length === 0) {
+      state.traps1h = [];
+      state.klines1h = null;
+      console.warn("1h K线为空（当前品种可能没有1h数据，仅BTC/Binance品种支持）");
+      return;
+    }
+    state.klines1h = klines1h;
+    state.traps1h = detectLiquidityTraps(klines1h, TRAP_PARAMS["1h"]);
+  } catch (err) {
+    console.warn("加载1h K线/检测诱多诱空失败:", err.message);
+    state.traps1h = [];
+    state.klines1h = null;
+  }
+}
+
 function escapeHtml(str) {
   return String(str)
     .replace(/&/g, "&amp;")
@@ -194,6 +245,203 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+
+async function loadExchangeBalances(symbolId) {
+  if (symbolId !== FRVP_SYMBOL) {
+    state.exchangeBalances = null;
+    return;
+  }
+  try {
+    const res = await fetch(`${EXCHANGE_BALANCES_URL}?symbol=${encodeURIComponent(symbolId)}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.exchangeBalances = await res.json();
+  } catch (err) {
+    console.warn("加载交易所余额(流入流出)数据失败:", err.message);
+    state.exchangeBalances = null;
+  }
+}
+
+async function loadEtfFlows(symbolId) {
+  if (symbolId !== FRVP_SYMBOL) {
+    state.etfFlows = null;
+    return;
+  }
+  try {
+    const res = await fetch(`${ETF_FLOWS_URL}?symbol=${encodeURIComponent(symbolId)}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.etfFlows = await res.json();
+  } catch (err) {
+    console.warn("加载 ETF 资金流数据失败:", err.message);
+    state.etfFlows = null;
+  }
+}
+
+
+function formatUsdCompact(val) {
+  if (val == null || !Number.isFinite(Number(val))) return "--";
+  const n = Number(val);
+  const sign = n > 0 ? "+" : n < 0 ? "-" : "";
+  const abs = Math.abs(n);
+  let str;
+  if (abs >= 1e9) str = (abs / 1e9).toFixed(2) + "B";
+  else if (abs >= 1e6) str = (abs / 1e6).toFixed(1) + "M";
+  else if (abs >= 1e3) str = (abs / 1e3).toFixed(1) + "K";
+  else str = abs.toFixed(0);
+  return `${sign}$${str}`;
+}
+
+function renderEtfFlows() {
+  const isBtc = state.symbolId === FRVP_SYMBOL;
+  const panel = document.getElementById("etf-flows-panel");
+  if (!panel) return;
+  const ef = state.etfFlows;
+  if (!isBtc || !ef) {
+    panel.innerHTML = "";
+    return;
+  }
+
+  const cls1d = (ef.net1dUsd || 0) > 0 ? "is-inflow" : (ef.net1dUsd || 0) < 0 ? "is-outflow" : "";
+  const cls7d = (ef.net7dUsd || 0) > 0 ? "is-inflow" : (ef.net7dUsd || 0) < 0 ? "is-outflow" : "";
+  const streak = ef.streakDays
+    ? `${ef.streakDays > 0 ? "连续净流入" : "连续净流出"} ${Math.abs(ef.streakDays)} 天`
+    : "";
+
+  panel.innerHTML =
+    `<div class="exch-bal-head">` +
+      `<span class="exch-bal-title">BTC 现货 ETF 资金流</span>` +
+      `<span class="exch-bal-updated">${escapeHtml(ef.asOfDate || "")}</span>` +
+    `</div>` +
+    `<div class="exch-bal-row">` +
+      `<span class="exch-bal-name">1日${(ef.net1dUsd || 0) < 0 ? "净流出" : "净流入"}</span>` +
+      `<span class="exch-bal-change ${cls1d}">${formatUsdCompact(ef.net1dUsd)}</span>` +
+      `<span class="exch-bal-name">7日${(ef.net7dUsd || 0) < 0 ? "净流出" : "净流入"}</span>` +
+      `<span class="exch-bal-change ${cls7d}">${formatUsdCompact(ef.net7dUsd)}</span>` +
+    `</div>` +
+    (streak ? `<div class="exch-bal-row"><span class="exch-bal-name">${streak}</span></div>` : "");
+}
+
+function formatBalanceBtc(val) {
+  if (val == null || !Number.isFinite(Number(val))) return "--";
+  return Number(val).toLocaleString("en-US", { maximumFractionDigits: 1 });
+}
+
+function formatBalanceChange(val, pct) {
+  if (val == null || !Number.isFinite(Number(val))) return "--";
+  const n = Number(val);
+  const sign = n > 0 ? "+" : n < 0 ? "-" : "";
+  const pctStr = pct != null && Number.isFinite(Number(pct)) ? ` (${sign}${Number(pct).toFixed(2)}%)` : "";
+  return `${sign}${n.toLocaleString("en-US", { maximumFractionDigits: 1 })}${pctStr}`;
+}
+
+function renderExchangeBalances() {
+  const isBtc = state.symbolId === FRVP_SYMBOL;
+  const panel = document.getElementById("exchange-balances-panel");
+  if (!panel) return;
+  if (!isBtc || !state.exchangeBalances || !Array.isArray(state.exchangeBalances.exchanges)) {
+    panel.innerHTML = "";
+    return;
+  }
+
+  const rows = state.exchangeBalances.exchanges.slice(0, 5);
+  const updated = state.exchangeBalances.updatedAt ? new Date(state.exchangeBalances.updatedAt) : null;
+  const updatedLabel = updated ? formatNzDate(updated.getTime()) : "";
+
+  const rowsHtml = rows.map((r) => {
+    const changeCls24 = (r.balanceChange || 0) > 0 ? "is-inflow" : (r.balanceChange || 0) < 0 ? "is-outflow" : "";
+    const changeCls7d = (r.d7BalanceChange || 0) > 0 ? "is-inflow" : (r.d7BalanceChange || 0) < 0 ? "is-outflow" : "";
+    return (
+      `<div class="exch-bal-row">` +
+        `<span class="exch-bal-name">${escapeHtml(r.exchange || "--")}</span>` +
+        `<span class="exch-bal-total">${formatBalanceBtc(r.balance)}</span>` +
+        `<span class="exch-bal-change ${changeCls24}">${formatBalanceChange(r.balanceChange, r.balanceChangePercent)}</span>` +
+        `<span class="exch-bal-change exch-bal-change-7d ${changeCls7d}">${formatBalanceChange(r.d7BalanceChange, r.d7BalanceChangePercent)}</span>` +
+      `</div>`
+    );
+  }).join("");
+
+  panel.innerHTML =
+    `<div class="exch-bal-head">` +
+      `<span class="exch-bal-title">交易所余额 流入/流出 (BTC)</span>` +
+      `<span class="exch-bal-updated">${updatedLabel}</span>` +
+    `</div>` +
+    `<div class="exch-bal-cols">` +
+      `<span class="exch-bal-name">交易所</span>` +
+      `<span class="exch-bal-total">余额</span>` +
+      `<span class="exch-bal-change">24h</span>` +
+      `<span class="exch-bal-change">7d</span>` +
+    `</div>` +
+    rowsHtml;
+}
+
+
+function getLastPrice() {
+  // 优先用实时价格（/api/ticker 轮询），否则回退到最新K线(4h优先)收盘价
+  if (state.livePrice != null) return state.livePrice;
+  for (const tf of ["4h", "1d", "1w"]) {
+    const arr = state.klines[tf];
+    if (arr && arr.length > 0) {
+      const last = arr[arr.length - 1];
+      if (last && last.close != null) return last.close;
+    }
+  }
+  return null;
+}
+
+async function loadLivePrice(symbolId) {
+  try {
+    const res = await fetch(`/api/ticker?symbol=${encodeURIComponent(symbolId)}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const j = await res.json();
+    if (j && typeof j.price === "number") {
+      state.livePrice = j.price;
+    }
+  } catch (err) {
+    console.warn("loadLivePrice failed:", err.message);
+  }
+}
+
+function renderLivePriceLine() {
+  const badge = document.getElementById("live-price-badge");
+  if (badge) {
+    const textEl = badge.querySelector(".live-price-text");
+    if (state.livePrice != null) {
+      const prev = badge.dataset.lastPrice ? Number(badge.dataset.lastPrice) : null;
+      const formatted = Number(state.livePrice).toLocaleString("en-US", { maximumFractionDigits: 4 });
+      if (textEl) textEl.textContent = `现价 ${formatted}`;
+      else badge.textContent = `现价 ${formatted}`;
+      badge.dataset.lastPrice = String(state.livePrice);
+      badge.classList.remove("is-hidden");
+      if (prev != null && prev !== state.livePrice) {
+        badge.classList.remove("is-up", "is-down");
+        void badge.offsetWidth;
+        badge.classList.add(state.livePrice > prev ? "is-up" : "is-down");
+        clearTimeout(badge._flashTimer);
+        badge._flashTimer = setTimeout(() => {
+          badge.classList.remove("is-up", "is-down");
+        }, 420);
+      }
+    } else {
+      delete badge.dataset.lastPrice;
+      badge.classList.add("is-hidden");
+    }
+  }
+  if (!state.candleSeries) return;
+  if (state.livePriceLine) {
+    state.candleSeries.removePriceLine(state.livePriceLine);
+    state.livePriceLine = null;
+  }
+  if (state.livePrice == null) return;
+  state.livePriceLine = state.candleSeries.createPriceLine({
+    price: state.livePrice,
+    color: "#ec4899",
+    lineWidth: 2,
+    lineStyle: LightweightCharts.LineStyle.Solid,
+    axisLabelVisible: true,
+    title: `现价 ${state.livePrice}`,
+  });
+}
+
 
 async function loadCalendarEvents() {
   const nowMs = Date.now();
@@ -262,6 +510,41 @@ function formatCountdown(diffMs) {
 function formatMacroValue(val, unit) {
   if (!val) return "";
   return unit && !String(val).endsWith(unit) ? `${val}${unit}` : String(val);
+}
+
+async function loadCryptoNews() {
+  const status = document.getElementById("crypto-news-status");
+  const list = document.getElementById("crypto-news-list");
+  if (!status || !list) return;
+  try {
+    const response = await fetch(NEWS_URL, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = await response.json();
+    state.cryptoNews = Array.isArray(payload.items) ? payload.items : [];
+    state.cryptoNewsUpdatedAt = payload.updatedAt || null;
+    renderCryptoNews(payload);
+  } catch (err) {
+    status.textContent = "快讯暂时不可用";
+    if (!state.cryptoNews.length) list.innerHTML = '<div class="crypto-news-empty">暂时无法获取快讯</div>';
+    console.warn("加载中文市场快讯失败:", err.message);
+  }
+}
+
+function renderCryptoNews(payload = {}) {
+  const status = document.getElementById("crypto-news-status");
+  const list = document.getElementById("crypto-news-list");
+  if (!status || !list) return;
+  const items = state.cryptoNews.slice(0, 5);
+  status.textContent = payload.error || (payload.partial ? "部分来源连接失败" : state.cryptoNewsUpdatedAt ? `更新于 ${new Date(state.cryptoNewsUpdatedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : "等待数据");
+  if (!items.length) {
+    list.innerHTML = '<div class="crypto-news-empty">暂无快讯</div>';
+    return;
+  }
+  list.innerHTML = items.map(item => {
+    const href = /^https?:\/\//i.test(item.url || "") ? item.url : "#";
+    const date = item.publishedAt && Number.isFinite(Date.parse(item.publishedAt)) ? new Date(item.publishedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "时间未知";
+    return `<a class="crypto-news-item" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"><span class="crypto-news-meta"><b>${escapeHtml(item.source || "快讯")}</b><time>${escapeHtml(date)}</time></span><span class="crypto-news-title">${escapeHtml(item.title || "")}</span></a>`;
+  }).join("");
 }
 
 function renderEventsBar() {
@@ -411,6 +694,10 @@ function recomputeAll(params) {
           lastHistIdx,
         })
       : null;
+
+    state.traps[tf] = tfKlines && tfKlines.length > 0
+      ? detectLiquidityTraps(tfKlines, TRAP_PARAMS[tf] || TRAP_PARAMS["4h"])
+      : [];
   }
 
   if (state.symbolId === FRVP_SYMBOL) {
@@ -444,11 +731,14 @@ function recomputeAll(params) {
 function initChart() {
   const container = document.getElementById("chart-container");
   state.chart = LightweightCharts.createChart(container, {
-    layout: { background: { color: "#0d1117" }, textColor: "#c9d1d9" },
-    grid: { vertLines: { color: "#21262d" }, horzLines: { color: "#21262d" } },
-    rightPriceScale: { borderColor: "#30363d" },
+    layout: { background: { color: "transparent" }, textColor: "#c9d1d9" },
+    grid: {
+      vertLines: { color: "rgba(255, 255, 255, 0.045)" },
+      horzLines: { color: "rgba(255, 255, 255, 0.045)" },
+    },
+    rightPriceScale: { borderColor: "rgba(255, 255, 255, 0.10)" },
     timeScale: {
-      borderColor: "#30363d",
+      borderColor: "rgba(255, 255, 255, 0.10)",
       timeVisible: true,
       secondsVisible: false,
       tickMarkFormatter: nzTickMarkFormatter,
@@ -492,10 +782,9 @@ function initChart() {
   });
 
   new ResizeObserver(() => {
-    state.chart.applyOptions({
-      width: container.clientWidth,
-      height: container.clientHeight,
-    });
+    if (container.clientWidth > 0 && container.clientHeight > 0) {
+      state.chart.resize(container.clientWidth, container.clientHeight);
+    }
   }).observe(container);
 }
 
@@ -520,21 +809,53 @@ function renderTrendlines() {
 
 function renderPivotMarkers() {
   const showPivots = document.getElementById("toggle-pivots").checked;
-  if (!showPivots) {
-    state.candleSeries.setMarkers([]);
-    return;
+  const showTraps = document.getElementById("toggle-traps") && document.getElementById("toggle-traps").checked;
+  const show1hTraps = document.getElementById("toggle-1h-traps") && document.getElementById("toggle-1h-traps").checked;
+
+  let markers = [];
+
+  if (showPivots) {
+    const pivots = (state.trendlines[state.displayTf] && state.trendlines[state.displayTf].pivots) || [];
+    markers = markers.concat(
+      pivots.map(p => ({
+        time: toLWTime(p.time),
+        position: p.type === "H" ? "aboveBar" : "belowBar",
+        color: PIVOT_MARKER_COLOR[p.type],
+        shape: p.type === "H" ? "arrowDown" : "arrowUp",
+        text: p.type,
+      }))
+    );
   }
-  const pivots = (state.trendlines[state.displayTf] && state.trendlines[state.displayTf].pivots) || [];
-  const markers = pivots
-    .slice()
-    .sort((a, b) => a.time - b.time)
-    .map(p => ({
-      time: toLWTime(p.time),
-      position: p.type === "H" ? "aboveBar" : "belowBar",
-      color: PIVOT_MARKER_COLOR[p.type],
-      shape: p.type === "H" ? "arrowDown" : "arrowUp",
-      text: p.type,
-    }));
+
+  if (showTraps) {
+    const traps = state.traps[state.displayTf] || [];
+    markers = markers.concat(
+      traps.map(e => ({
+        time: toLWTime(e.reclaimTime),
+        position: e.type === "BULL_TRAP" ? "aboveBar" : "belowBar",
+        color: TRAP_MARKER_COLOR[e.type],
+        shape: e.type === "BULL_TRAP" ? "arrowDown" : "arrowUp",
+        text: e.type === "BULL_TRAP" ? `诱多 ${e.levelPrice.toFixed(0)}` : `诱空 ${e.levelPrice.toFixed(0)}`,
+        size: 2,
+      }))
+    );
+  }
+
+  if (show1hTraps) {
+    const traps1h = state.traps1h || [];
+    markers = markers.concat(
+      traps1h.map(e => ({
+        time: toLWTime(e.reclaimTime),
+        position: e.type === "BULL_TRAP" ? "aboveBar" : "belowBar",
+        color: TRAP_1H_MARKER_COLOR[e.type],
+        shape: e.type === "BULL_TRAP" ? "arrowDown" : "arrowUp",
+        text: e.type === "BULL_TRAP" ? `1h诱多 ${e.levelPrice.toFixed(0)}` : `1h诱空 ${e.levelPrice.toFixed(0)}`,
+        size: 1,
+      }))
+    );
+  }
+
+  markers.sort((a, b) => a.time - b.time);
   state.candleSeries.setMarkers(markers);
 }
 
@@ -621,7 +942,7 @@ function renderFRVP() {
     const mutedClass = enabled ? "" : " is-muted";
     const spanText = `${formatNzDate(frvp.startTime)} ~ ${formatNzDate(frvp.endTime)} · ${frvp.barCount}根`;
     cards.push(
-      `<div class="frvp-card${mutedClass}">` +
+      `<div class="frvp-card${mutedClass}" style="border-color:color-mix(in srgb, ${color} 26%, rgba(255,255,255,0.10)); box-shadow:inset 0 1px 0 color-mix(in srgb, ${color} 32%, rgba(255,255,255,0.16))">` +
         `<div class="frvp-card-head">` +
           `<span class="frvp-tf-badge" style="background:${color}">${tfLabel} FRVP</span>` +
           `<span class="frvp-range">${spanText}</span>` +
@@ -821,15 +1142,264 @@ async function switchSymbol(symbolId) {
   pauseReplay();
   state.replay.active = false;
   state.replay.pickMode = false;
+  if (state.symbolId !== symbolId) {
+    state.traps1h = [];
+    state.klines1h = null;
+  }
   state.symbolId = symbolId;
+  state.livePrice = null;
+  renderLivePriceLine();
   updateHeaderTitle();
   status.textContent = `加载 ${symbolId} 数据…`;
-  await loadKlines(symbolId);
+  await Promise.all([
+    loadKlines(symbolId),
+        loadExchangeBalances(symbolId),
+    loadEtfFlows(symbolId),
+    loadLivePrice(symbolId),
+  ]);
   state.lastSig = klinesSignature();
   await fullRecomputeAndRender(true);
+  renderLivePriceLine();
+  renderExchangeBalances();
+  renderEtfFlows();
+  await ensure1hTrapsIfEnabled();
+}
+
+function applyDisplayTimeframe(nextTf) {
+  const select = document.getElementById("select-display-tf");
+  if (!TIMEFRAMES.includes(nextTf) || state.displayTf === nextTf) return;
+  if (select) select.value = nextTf;
+  const prevTf = state.displayTf;
+  const prevBar = state.replay.active ? (state.klines[prevTf] || [])[state.replay.idx] : null;
+  state.displayTf = nextTf;
+  if (state.replay.active && prevBar) {
+    state.replay.idx = findIndexAtOrBefore(state.klines[state.displayTf], prevBar.time);
+  }
+  renderAllViews(true);
+}
+
+function wireSegmentedTimeframe() {
+  const seg = document.getElementById("tf-segmented");
+  if (!seg) return;
+  const thumb = seg.querySelector(".segmented-thumb");
+  const items = Array.from(seg.querySelectorAll(".segmented-item"));
+  const select = document.getElementById("select-display-tf");
+
+  function syncThumb(val, immediate = false) {
+    const active = items.find(btn => btn.dataset.value === val) || items[0];
+    if (!active) return;
+    for (const btn of items) {
+      const isMatch = btn === active;
+      btn.classList.toggle("is-active", isMatch);
+      btn.setAttribute("aria-checked", String(isMatch));
+    }
+    if (!thumb) return;
+    const x = active.offsetLeft - 3;
+    const w = active.offsetWidth;
+    if (immediate) {
+      thumb.style.transition = "none";
+      thumb.style.width = `${w}px`;
+      thumb.style.transform = `translate3d(${x}px, 0, 0)`;
+      void thumb.offsetWidth;
+      thumb.style.transition = "";
+    } else {
+      thumb.style.width = `${w}px`;
+      thumb.style.transform = `translate3d(${x}px, 0, 0)`;
+    }
+  }
+
+  const initialVal = (select && select.value) || state.displayTf || "4h";
+  requestAnimationFrame(() => syncThumb(initialVal, true));
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => syncThumb(state.displayTf, true)).observe(seg);
+  }
+
+  for (const btn of items) {
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.value;
+      syncThumb(val, false);
+      applyDisplayTimeframe(val);
+    });
+  }
+
+  seg.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const curIdx = items.findIndex(b => b.classList.contains("is-active"));
+    const dir = e.key === "ArrowRight" ? 1 : -1;
+    const next = items[(curIdx + dir + items.length) % items.length];
+    if (next) {
+      next.focus();
+      syncThumb(next.dataset.value, false);
+      applyDisplayTimeframe(next.dataset.value);
+    }
+  });
+}
+
+function createFluidSheetController(panel, backdrop, { handleSelector, mediaQuery, onClose }) {
+  if (!panel) return null;
+  const mq = window.matchMedia(mediaQuery);
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let currentY = 0;
+  let velocity = 0;
+  let rafId = null;
+  let dragging = false;
+  let pointerId = null;
+  let startClientY = 0;
+  let startSheetY = 0;
+  let samples = [];
+
+  function rubberband(overshoot, dim, c = 0.55) {
+    return (overshoot * dim * c) / (dim + c * Math.abs(overshoot));
+  }
+
+  function projectVelocity(v, decel = 0.998) {
+    return (v / 1000) * decel / (1 - decel);
+  }
+
+  function setSheetTransform(y) {
+    currentY = y;
+    panel.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0)`;
+    if (backdrop) {
+      const h = Math.max(panel.offsetHeight || 320, 200);
+      const progress = Math.max(0, Math.min(1, 1 - y / h));
+      backdrop.style.opacity = String(progress);
+    }
+  }
+
+  function clearInlineStyles() {
+    panel.style.transform = "";
+    panel.classList.remove("is-dragging");
+    if (backdrop) backdrop.style.opacity = "";
+  }
+
+  function stopSpring() {
+    if (rafId != null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  // Critically damped spring (damping = 1.0, response = 0.28s) so reversal never jumps
+  function animateSpringTo(targetY, initVel, finish) {
+    stopSpring();
+    if (reducedMotion.matches) {
+      clearInlineStyles();
+      if (finish) finish();
+      return;
+    }
+    const omega = (2 * Math.PI) / 0.28;
+    let y = currentY;
+    let v = initVel;
+    let lastTs = performance.now();
+    panel.classList.add("is-dragging");
+
+    function tick(now) {
+      const dt = Math.min(0.032, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      const disp = y - targetY;
+      const acc = -2 * omega * v - omega * omega * disp;
+      v += acc * dt;
+      y += v * dt;
+      setSheetTransform(y);
+      if (Math.abs(y - targetY) < 0.6 && Math.abs(v) < 8) {
+        rafId = null;
+        clearInlineStyles();
+        if (finish) finish();
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    }
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function open() {
+    stopSpring();
+    clearInlineStyles();
+    currentY = 0;
+    velocity = 0;
+  }
+
+  function closeWithVelocity(vel = 0) {
+    const h = Math.max(panel.offsetHeight || 360, 240);
+    animateSpringTo(h + 24, vel, () => {
+      onClose();
+      clearInlineStyles();
+    });
+  }
+
+  panel.addEventListener("pointerdown", (e) => {
+    if (!mq.matches || !panel.classList.contains("is-open")) return;
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const handle = handleSelector ? e.target.closest(handleSelector) : null;
+    const atTop = panel.scrollTop <= 0;
+    if (!handle && !atTop) return;
+    if (e.target.closest("button, select, input, a")) return;
+
+    stopSpring();
+    dragging = true;
+    pointerId = e.pointerId;
+    startClientY = e.clientY;
+    startSheetY = currentY;
+    samples = [{ y: e.clientY, t: performance.now() }];
+    panel.classList.add("is-dragging");
+    try { panel.setPointerCapture(pointerId); } catch {}
+  });
+
+  panel.addEventListener("pointermove", (e) => {
+    if (!dragging || e.pointerId !== pointerId) return;
+    const rawDelta = e.clientY - startClientY;
+    // If scrolling down inside sheet content and not dragging the handle, yield to native scroll
+    const handle = handleSelector ? e.target.closest(handleSelector) : null;
+    if (!handle && rawDelta < -6 && panel.scrollTop > 0) {
+      dragging = false;
+      clearInlineStyles();
+      return;
+    }
+    const rawY = startSheetY + rawDelta;
+    const dim = Math.max(panel.offsetHeight || 320, 240);
+    const nextY = rawY < 0 ? rubberband(rawY, dim, 0.45) : rawY;
+    setSheetTransform(nextY);
+    const now = performance.now();
+    samples.push({ y: e.clientY, t: now });
+    if (samples.length > 6) samples.shift();
+  });
+
+  function finishDrag(e) {
+    if (!dragging || e.pointerId !== pointerId) return;
+    dragging = false;
+    try { panel.releasePointerCapture(pointerId); } catch {}
+    pointerId = null;
+
+    const now = performance.now();
+    const recent = samples.filter(s => now - s.t <= 120);
+    let vel = 0;
+    if (recent.length >= 2) {
+      const first = recent[0];
+      const last = recent[recent.length - 1];
+      const dt = (last.t - first.t) / 1000;
+      if (dt > 0.005) vel = (last.y - first.y) / dt;
+    }
+    velocity = vel;
+
+    const h = Math.max(panel.offsetHeight || 320, 200);
+    const projected = currentY + projectVelocity(vel, 0.996);
+    if (projected > h * 0.34 || vel > 750) {
+      closeWithVelocity(Math.max(vel, 200));
+    } else {
+      animateSpringTo(0, vel);
+    }
+  }
+
+  panel.addEventListener("pointerup", finishDrag);
+  panel.addEventListener("pointercancel", finishDrag);
+
+  return { open, closeWithVelocity, stopSpring };
 }
 
 function wireControls() {
+  wireSegmentedTimeframe();
+
   document.getElementById("select-symbol").addEventListener("change", (e) => {
     switchSymbol(e.target.value).catch(err => {
       console.error(err);
@@ -837,13 +1407,7 @@ function wireControls() {
     });
   });
   document.getElementById("select-display-tf").addEventListener("change", (e) => {
-    const prevTf = state.displayTf;
-    const prevBar = state.replay.active ? (state.klines[prevTf] || [])[state.replay.idx] : null;
-    state.displayTf = e.target.value;
-    if (state.replay.active && prevBar) {
-      state.replay.idx = findIndexAtOrBefore(state.klines[state.displayTf], prevBar.time);
-    }
-    renderAllViews(true);
+    applyDisplayTimeframe(e.target.value);
   });
   for (const tf of TIMEFRAMES) {
     for (const side of ["upper", "lower"]) {
@@ -852,6 +1416,16 @@ function wireControls() {
     document.getElementById(`toggle-${tf}-frvp`).addEventListener("change", renderFRVP);
   }
   document.getElementById("toggle-pivots").addEventListener("change", renderPivotMarkers);
+  document.getElementById("toggle-traps").addEventListener("change", renderPivotMarkers);
+  const toggle1hTraps = document.getElementById("toggle-1h-traps");
+  if (toggle1hTraps) {
+    toggle1hTraps.addEventListener("change", async (e) => {
+      if (e.target.checked && (!state.traps1h || state.traps1h.length === 0)) {
+        await loadAndDetect1hTraps();
+      }
+      renderPivotMarkers();
+    });
+  }
   document.getElementById("toggle-frvp-hl").addEventListener("change", renderFRVP);
 
   const layersBtn = document.getElementById("btn-toggle-layers");
@@ -863,6 +1437,53 @@ function wireControls() {
       layersBtn.textContent = open ? "图层 ▴" : "图层 ▾";
     });
   }
+
+  const belowBtn = document.getElementById("btn-toggle-below");
+  const belowPanel = document.getElementById("below-chart-panel");
+  const belowBackdrop = document.getElementById("below-chart-backdrop");
+  function closeBelowPanel() {
+    if (!belowPanel) return;
+    belowPanel.classList.remove("is-open");
+    if (belowBackdrop) belowBackdrop.classList.remove("is-open");
+    if (belowBtn) belowBtn.setAttribute("aria-expanded", "false");
+  }
+  const belowSheet = createFluidSheetController(belowPanel, belowBackdrop, {
+    handleSelector: ".below-chart-handle",
+    mediaQuery: "(max-width: 1023px)",
+    onClose: closeBelowPanel,
+  });
+  if (belowBtn && belowPanel) {
+    belowBtn.addEventListener("click", () => {
+      const willOpen = !belowPanel.classList.contains("is-open");
+      if (willOpen) {
+        if (belowSheet) belowSheet.open();
+        belowPanel.classList.add("is-open");
+        if (belowBackdrop) belowBackdrop.classList.add("is-open");
+        belowBtn.setAttribute("aria-expanded", "true");
+      } else {
+        closeBelowPanel();
+      }
+    });
+  }
+  if (belowBackdrop) belowBackdrop.addEventListener("click", closeBelowPanel);
+
+  const helpBtn = document.getElementById("btn-help-toggle");
+  const helpModal = document.getElementById("help-modal");
+  const helpBackdrop = document.getElementById("help-backdrop");
+  const helpClose = document.getElementById("btn-help-close");
+  function setHelpOpen(open) {
+    if (!helpModal || !helpBackdrop) return;
+    helpModal.classList.toggle("is-hidden", !open);
+    helpBackdrop.classList.toggle("is-hidden", !open);
+  }
+  if (helpBtn) helpBtn.addEventListener("click", () => setHelpOpen(true));
+  if (helpClose) helpClose.addEventListener("click", () => setHelpOpen(false));
+  if (helpBackdrop) helpBackdrop.addEventListener("click", () => setHelpOpen(false));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && helpModal && !helpModal.classList.contains("is-hidden")) {
+      setHelpOpen(false);
+    }
+  });
 
   document.getElementById("btn-replay-toggle").addEventListener("click", () => {
     if (state.replay.active) exitReplay();
@@ -904,7 +1525,7 @@ async function main() {
   await loadSymbols();
 
   status.textContent = `加载 ${state.symbolId} 数据…`;
-  await Promise.all([loadKlines(state.symbolId), loadCalendarEvents()]);
+  await Promise.all([loadKlines(state.symbolId), loadCalendarEvents(), loadExchangeBalances(state.symbolId), loadEtfFlows(state.symbolId), loadCryptoNews()]);
   state.lastSig = klinesSignature();
 
   state.displayTf = document.getElementById("select-display-tf").value;
@@ -916,13 +1537,33 @@ async function main() {
 
   status.textContent = "首次计算中…";
   await fullRecomputeAndRender(true);
+  renderExchangeBalances();
+  renderEtfFlows();
+  await ensure1hTrapsIfEnabled();
+
+  await loadLivePrice(state.symbolId);
+  renderLivePriceLine();
+  renderLegend();
+
+  setInterval(async () => {
+    const activeId = state.symbolId;
+    await loadLivePrice(activeId);
+    if (state.symbolId !== activeId) return;
+    renderLivePriceLine();
+    renderLegend();
+    // 现价变化会影响多清/空清等的距离百分比标签，一并重绘
+  }, 3 * 1000);
+
+  setInterval(loadCryptoNews, 60 * 1000);
 
   setInterval(async () => {
     const activeId = state.symbolId;
     try {
-      await Promise.all([loadKlines(activeId), loadCalendarEvents()]);
+      await Promise.all([loadKlines(activeId), loadCalendarEvents(), loadExchangeBalances(activeId), loadEtfFlows(activeId)]);
       renderEventsBar();
       if (state.symbolId !== activeId) return; // symbol changed mid-flight
+      renderExchangeBalances();
+      renderEtfFlows();
       const nextSig = klinesSignature();
       if (nextSig !== state.lastSig) {
         state.lastSig = nextSig;

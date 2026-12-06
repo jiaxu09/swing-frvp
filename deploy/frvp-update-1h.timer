@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh BTC 1h Klines Every 15 Minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

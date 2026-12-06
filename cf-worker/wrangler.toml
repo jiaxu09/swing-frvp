@@ -1,0 +1,23 @@
+name = "frvp-alerts-worker"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# KV namespace used for alert de-duplication state (replaces the
+# trap_alert_state / candle_fvg_alert_state / va_breakout_alert_state
+# Mongo collections, and the *_alerts "already sent" collections).
+# Create it with:  npx wrangler kv namespace create FRVP_ALERTS_KV
+# then paste the returned id below.
+kv_namespaces = [
+  { binding = "FRVP_ALERTS_KV", id = "29e589e269344b97981632cbc37a7d84" }
+]
+
+d1_databases = [
+  { binding = "frvp_data", database_name = "frvp-data", database_id = "4acae77d-50f4-4c64-a21a-11d90a9877dd" }
+]
+
+# Secrets (set with `npx wrangler secret put <NAME>`, do NOT put values here):
+#   RESEND_API         Resend API key
+#   ALERT_EMAIL_TO     recipient address
+#   ALERT_EMAIL_FROM   sender address (e.g. onboarding@resend.dev or your verified domain)
+#   CRON_SHARED_SECRET shared secret cron-job.org must send so randoms can't trigger this
+# (MONGODB_* secrets are no longer used -- data now comes from the frvp_data D1 binding above.)

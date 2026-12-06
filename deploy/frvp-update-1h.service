@@ -1,0 +1,12 @@
+[Unit]
+Description=BTC Klines 1h Refresh (Binance Spot, lightweight)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jiaxu/Projects/FRVP
+ExecStart=/bin/bash /home/jiaxu/Projects/FRVP/scripts/update_1h.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=frvp-update-1h

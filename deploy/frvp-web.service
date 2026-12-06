@@ -6,9 +6,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/home/jiaxu/Projects/FRVP
-Environment=HOST=127.0.0.1
+Environment=HOST=0.0.0.0
 Environment=PORT=8000
-ExecStart=/usr/bin/env node /home/jiaxu/Projects/FRVP/server.js
+ExecStart=/home/jiaxu/.nvm/versions/node/v24.22.3/bin/node /home/jiaxu/Projects/FRVP/server.js
 Restart=always
 RestartSec=5
 StandardOutput=journal
