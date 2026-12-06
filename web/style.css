@@ -906,23 +906,36 @@ main {
   .layout {
     overflow: hidden;
   }
+  /* Desktop: info/FRVP panel docked on the left as a sidebar, chart takes
+     the majority of the width on the right. */
+  main {
+    flex-direction: row;
+    align-items: stretch;
+  }
   #chart-container {
+    order: 2;
+    flex: 1 1 auto;
     min-height: 0;
+    min-width: 0;
   }
   #below-chart-panel {
+    order: 1;
+    flex: 0 0 340px;
+    width: 340px;
     flex-shrink: 0;
     position: relative;
     z-index: 2;
-    margin: 0 12px 10px;
+    margin: 0 10px 10px 12px;
     border: 1px solid var(--glass-border);
     border-radius: var(--glass-radius);
     box-shadow:
       inset 0 1px 0 var(--glass-highlight),
       inset 0 -1px 0 var(--glass-inner-bottom),
       var(--glass-shadow);
-    overflow: hidden;
-    max-height: 34vh;
     overflow-y: auto;
+    overflow-x: hidden;
+    max-height: none;
+    height: 100%;
   }
   #exchange-balances-panel,
   #etf-flows-panel {
@@ -931,6 +944,13 @@ main {
   }
   .exch-bal-row {
     padding: 2px 0;
+  }
+}
+
+@media (min-width: 1440px) {
+  #below-chart-panel {
+    flex-basis: 380px;
+    width: 380px;
   }
 }
 

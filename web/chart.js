@@ -34,7 +34,11 @@ const TRAP_PARAMS = {
   "1w": { pivotLen: 3, reclaimBars: 6, zThresh: -10, minSweepPct: 0.02, minReclaimPct: 0.01, cooldownBars: 3 },
 };
 
-const FRVP_SYMBOL = "BTC";
+// FRVP is now computed/displayed for every symbol, not just BTC.
+const FRVP_SYMBOL = null;
+function isFrvpEnabledSymbol(symbolId) {
+  return true;
+}
 const FRVP_SWING_SIZE = 50;
 const FRVP_ROW_SIZE = 100;
 const FRVP_VA_PCT = 70;
@@ -181,7 +185,7 @@ async function loadKlines(symbolId) {
   );
   for (const [tf, data] of entries) state.klines[tf] = data;
 
-  if (symbolId === FRVP_SYMBOL) {
+  if (isFrvpEnabledSymbol(symbolId)) {
     const frvpEntries = await Promise.all(
       TIMEFRAMES.map(async (tf) => {
         const apiPath = `/api/frvp?symbol=${encodeURIComponent(symbolId)}&tf=${encodeURIComponent(tf)}`;
@@ -212,7 +216,7 @@ async function loadKlines(symbolId) {
 async function ensure1hTrapsIfEnabled() {
   const el = document.getElementById("toggle-1h-traps");
   if (!el || !el.checked) return;
-  if (state.symbolId !== FRVP_SYMBOL) return;
+  if (state.symbolId !== "BTC") return;
   if (state.traps1h && state.traps1h.length > 0) return;
   await loadAndDetect1hTraps();
   renderPivotMarkers();
@@ -248,7 +252,7 @@ function escapeHtml(str) {
 
 
 async function loadExchangeBalances(symbolId) {
-  if (symbolId !== FRVP_SYMBOL) {
+  if (symbolId !== "BTC") {
     state.exchangeBalances = null;
     return;
   }
@@ -263,7 +267,7 @@ async function loadExchangeBalances(symbolId) {
 }
 
 async function loadEtfFlows(symbolId) {
-  if (symbolId !== FRVP_SYMBOL) {
+  if (symbolId !== "BTC") {
     state.etfFlows = null;
     return;
   }
@@ -292,7 +296,7 @@ function formatUsdCompact(val) {
 }
 
 function renderEtfFlows() {
-  const isBtc = state.symbolId === FRVP_SYMBOL;
+  const isBtc = state.symbolId === "BTC";
   const panel = document.getElementById("etf-flows-panel");
   if (!panel) return;
   const ef = state.etfFlows;
@@ -335,7 +339,7 @@ function formatBalanceChange(val, pct) {
 }
 
 function renderExchangeBalances() {
-  const isBtc = state.symbolId === FRVP_SYMBOL;
+  const isBtc = state.symbolId === "BTC";
   const panel = document.getElementById("exchange-balances-panel");
   if (!panel) return;
   if (!isBtc || !state.exchangeBalances || !Array.isArray(state.exchangeBalances.exchanges)) {
@@ -700,7 +704,7 @@ function recomputeAll(params) {
       : [];
   }
 
-  if (state.symbolId === FRVP_SYMBOL) {
+  if (isFrvpEnabledSymbol(state.symbolId)) {
     for (const tf of TIMEFRAMES) {
       const hist = state.frvpHistory[tf];
       if (hist && hist.length > 0) {
@@ -889,9 +893,13 @@ function clearFRVPPriceLines() {
 }
 
 function renderFRVP() {
-  const isBtc = state.symbolId === FRVP_SYMBOL;
+  const isBtc = isFrvpEnabledSymbol(state.symbolId);
   for (const el of document.querySelectorAll(".frvp-only")) {
     el.classList.toggle("is-hidden", !isBtc);
+  }
+  const isBtcSymbol = state.symbolId === "BTC";
+  for (const el of document.querySelectorAll(".btc-only")) {
+    el.classList.toggle("is-hidden", !isBtcSymbol);
   }
 
   clearFRVPPriceLines();
@@ -972,7 +980,7 @@ function renderLegend() {
       items.push(`<span><span class="swatch" style="background:${color}"></span>${tf} ${label}</span>`);
     }
   }
-  if (state.symbolId === FRVP_SYMBOL) {
+  if (isFrvpEnabledSymbol(state.symbolId)) {
     for (const tf of TIMEFRAMES) {
       items.push(`<span><span class="swatch" style="background:${FRVP_COLORS[tf]}"></span>${TF_DISPLAY_LABEL[tf]} FRVP (POC实/VA虚)</span>`);
     }
