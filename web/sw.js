@@ -2,7 +2,7 @@
 // Strategy: cache-first for static app shell (HTML/CSS/JS/icons) so the UI
 // installs and opens instantly; ALWAYS network for /api/* so chart data
 // stays live and in sync with the web page (never served from cache).
-const CACHE_NAME = "swing-frvp-shell-v1";
+const CACHE_NAME = "swing-frvp-shell-v2";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -39,8 +39,11 @@ self.addEventListener("fetch", (event) => {
 
   if (req.method !== "GET") return;
 
-  // Data/API calls: never cache, always go live so prices/K线/快讯 stay in sync.
-  if (url.pathname.startsWith("/api/")) {
+  // Data/API calls: never cache, always go live so prices/K线/快讯/FRVP stay in sync.
+  // This must also cover same-origin ../data/*.json (klines, frvp, calendar_events,
+  // symbols) — those are not under /api/ but are refreshed on a schedule and must
+  // never be served stale from the Cache Storage.
+  if (url.pathname.startsWith("/api/") || url.pathname.includes("/data/")) {
     event.respondWith(fetch(req, { cache: "no-store" }));
     return;
   }
