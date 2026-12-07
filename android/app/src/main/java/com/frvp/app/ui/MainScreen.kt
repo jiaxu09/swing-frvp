@@ -150,10 +150,25 @@ fun MainScreen(viewModel: MainViewModel) {
             FrvpSummaryStrip(frvp = state.frvp, layers = state.layers)
         }
 
-        val activeEvents = state.calendarEvents.filter { it.time > System.currentTimeMillis() }
-        if (activeEvents.isNotEmpty()) {
+        // Mirror the web frontend's logic (see web/chart.js renderCalendarStrip):
+        // 1. Only US events with importance >= threshold and still in the future.
+        // 2. Prefer events within the next 7 days ("美国重要事件(未来7天)").
+        // 3. If none within 7 days but a later one exists, fall back to showing
+        //    just that single next event ("下个美国重要事件").
+        // 4. If there are no future relevant events at all, hide the strip entirely.
+        val now = System.currentTimeMillis()
+        val windowEnd = now + 7L * 24 * 3600 * 1000
+        val relevantEvents = state.calendarEvents.filter { it.time > now }
+        val within7Days = relevantEvents.filter { it.time <= windowEnd }
+        val (stripTitle, stripEvents) = when {
+            within7Days.isNotEmpty() -> "美国重要事件(未来7天)" to within7Days
+            relevantEvents.isNotEmpty() -> "下个美国重要事件" to listOf(relevantEvents.first())
+            else -> "美国重要事件(未来7天)" to emptyList()
+        }
+        if (stripEvents.isNotEmpty()) {
             CalendarStrip(
-                events = activeEvents,
+                title = stripTitle,
+                events = stripEvents,
                 onClick = { showEventsSheet = true },
             )
         }
@@ -388,6 +403,7 @@ private fun FrvpSummaryStrip(
 
 @Composable
 private fun CalendarStrip(
+    title: String,
     events: List<CalendarEvent>,
     onClick: () -> Unit,
 ) {
@@ -402,7 +418,7 @@ private fun CalendarStrip(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "宏观事件 (${events.size}) ▴",
+            text = "$title (${events.size}) ▴",
             color = FrvpColors.Accent,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
