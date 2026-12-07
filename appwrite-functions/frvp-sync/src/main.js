@@ -1,0 +1,154 @@
+import { Client, TablesDB, Storage, Query } from 'node-appwrite';
+import { InputFile } from 'node-appwrite/file';
+import { fetchSymbolKlines } from './fetch_klines.js';
+import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts } from './alerts.js';
+
+const DB_ID = 'frvp';
+const BUCKET_ID = 'chart_data';
+const WSCN_CALENDAR_URL = 'https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas';
+
+function rowData(row) {
+  if (!row) return null;
+  return row.data && typeof row.data === 'object' ? row.data : row;
+}
+
+async function uploadChartJson(storage, fileId, data) {
+  try {
+    await storage.deleteFile({ bucketId: BUCKET_ID, fileId });
+  } catch (err) {
+    if (err?.code !== 404) throw err;
+  }
+  const buf = Buffer.from(JSON.stringify(data), 'utf8');
+  await storage.createFile({
+    bucketId: BUCKET_ID,
+    fileId,
+    file: InputFile.fromBuffer(buf, `${fileId}.json`),
+  });
+}
+
+async function syncCalendar(tablesDB, log) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const endSec = nowSec + 7 * 24 * 3600;
+  const res = await fetch(`${WSCN_CALENDAR_URL}?start=${nowSec}&end=${endSec}`, {
+    headers: { 'User-Agent': 'Mozilla/5.0' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`WSCN HTTP ${res.status}`);
+  const payload = await res.json();
+  const items = payload?.data?.items || [];
+  const nowMs = Date.now();
+  const rows = [];
+  for (const ev of items) {
+    if (ev.country !== '美国' || Number(ev.importance || 0) < 4) continue;
+    const pubSec = Number(ev.public_date || 0);
+    if (!pubSec || pubSec <= nowSec) continue;
+    const eid = String(ev.id);
+    rows.push({
+      $id: eid.slice(0, 36),
+      event_id: eid,
+      time: pubSec * 1000,
+      country: ev.country,
+      importance: Number(ev.importance),
+      title: String(ev.title || ev.event || '').slice(0, 256),
+      updated_at: nowMs,
+    });
+  }
+  for (let i = 0; i < rows.length; i += 100) {
+    await tablesDB.upsertRows({ databaseId: DB_ID, tableId: 'calendar_events', rows: rows.slice(i, i + 100) });
+  }
+  log(`[calendar] Synced ${rows.length} US macro event(s).`);
+  return rows.length;
+}
+
+export default async ({ req, res, log, error }) => {
+  const endpoint = process.env.APPWRITE_FUNCTION_API_ENDPOINT || 'https://sgp.cloud.appwrite.io/v1';
+  const projectId = process.env.APPWRITE_FUNCTION_PROJECT_ID || '6b1700d7003bdf45157b';
+  const apiKey = req.headers['x-appwrite-key'] || process.env.APPWRITE_API_KEY || '';
+
+  const client = new Client().setEndpoint(endpoint).setProject(projectId).setKey(apiKey);
+  const tablesDB = new TablesDB(client);
+  const storage = new Storage(client);
+
+  const logs = [];
+  const emit = (msg) => {
+    logs.push(msg);
+    log(msg);
+  };
+
+  try {
+    const current4hBucket = Math.floor(Date.now() / (4 * 3600 * 1000));
+    let last4hBucket = -1;
+    try {
+      const statePage = await tablesDB.listRows({
+        databaseId: DB_ID,
+        tableId: 'alert_state',
+        queries: [Query.equal('state_key', 'last_full_4h_bucket'), Query.limit(1)],
+        total: false,
+      });
+      const st = rowData((statePage.rows || [])[0]);
+      if (st) last4hBucket = Number(st.value);
+    } catch (_) {
+      // Ignore lookup error and run full sync
+    }
+
+    const isFull =
+      req.query?.full === '1' ||
+      req.bodyJson?.full === true ||
+      current4hBucket > last4hBucket;
+
+    const symPage = await tablesDB.listRows({
+      databaseId: DB_ID,
+      tableId: 'symbols',
+      queries: [Query.orderAsc('sort_order'), Query.limit(100)],
+      total: false,
+    });
+    const symbols = (symPage.rows || []).map(rowData);
+    emit(`[sync] Loaded ${symbols.length} symbols (mode=${isFull ? 'full-4h' : '1h-only'})`);
+
+    const klineMap = {};
+    for (const sym of symbols) {
+      if (!isFull && sym.id !== 'BTC') continue;
+      try {
+        const tfData = await fetchSymbolKlines(sym, { months: 12, only1h: !isFull });
+        klineMap[sym.id] = tfData;
+        for (const [tf, bars] of Object.entries(tfData)) {
+          if (!Array.isArray(bars) || bars.length === 0) continue;
+          await uploadChartJson(storage, `${sym.id}_${tf}`, bars);
+        }
+        emit(`[sync] Uploaded ${sym.id}: ${Object.keys(tfData).join(',')}`);
+      } catch (err) {
+        emit(`[sync] WARNING ${sym.id} failed: ${err.message}`);
+      }
+    }
+
+    const results = {};
+    if (isFull) {
+      try {
+        results.calendar = await syncCalendar(tablesDB, emit);
+      } catch (err) {
+        emit(`[calendar] WARNING: ${err.message}`);
+        results.calendar = { error: err.message };
+      }
+      results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: false });
+      results.fvg = await checkFvgAlerts(tablesDB, klineMap, emit);
+      results.va = await checkVaBreakoutAlerts(tablesDB, klineMap, emit);
+      await tablesDB.upsertRows({
+        databaseId: DB_ID,
+        tableId: 'alert_state',
+        rows: [{
+          $id: 'last_full_4h_bucket',
+          state_key: 'last_full_4h_bucket',
+          value: String(current4hBucket),
+          updated_at: Date.now(),
+        }],
+      });
+    } else {
+      results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: true });
+    }
+
+    return res.json({ ok: true, mode: isFull ? 'full-4h' : '1h-only', results, logs });
+  } catch (err) {
+    error(`[frvp-sync] Fatal error: ${err.stack || err.message}`);
+    return res.json({ ok: false, error: err.message, logs }, 500);
+  }
+};

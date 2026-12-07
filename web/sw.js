@@ -2,7 +2,7 @@
 // Strategy: cache-first for static app shell (HTML/CSS/JS/icons) so the UI
 // installs and opens instantly; ALWAYS network for /api/* so chart data
 // stays live and in sync with the web page (never served from cache).
-const CACHE_NAME = "swing-frvp-shell-v3";
+const CACHE_NAME = "swing-frvp-shell-v4";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -43,7 +43,12 @@ self.addEventListener("fetch", (event) => {
   // This must also cover same-origin ../data/*.json (klines, frvp, calendar_events,
   // symbols) — those are not under /api/ but are refreshed on a schedule and must
   // never be served stale from the Cache Storage.
-  if (url.pathname.startsWith("/api/") || url.pathname.includes("/data/")) {
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.includes("/data/") ||
+    url.hostname === "frvp-api.sgp.appwrite.run" ||
+    (url.hostname.endsWith(".cloud.appwrite.io") && url.pathname.includes("/storage/"))
+  ) {
     event.respondWith(fetch(req, { cache: "no-store" }));
     return;
   }

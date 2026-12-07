@@ -7,16 +7,22 @@
  * timeframes' trend lines overlaid on the shared time axis.
  */
 
-const SYMBOLS_URL = "/api/symbols";
+const APPWRITE_ENDPOINT = "https://sgp.cloud.appwrite.io/v1";
+const APPWRITE_PROJECT_ID = "6b1700d7003bdf45157b";
+const APPWRITE_BUCKET_ID = "chart_data";
+const APPWRITE_API_BASE = "https://frvp-api.sgp.appwrite.run";
+
+function appwriteStorageUrl(fileId) {
+  return `${APPWRITE_ENDPOINT}/storage/buckets/${APPWRITE_BUCKET_ID}/files/${encodeURIComponent(fileId)}/view?project=${APPWRITE_PROJECT_ID}`;
+}
+
+const SYMBOLS_URL = `${APPWRITE_API_BASE}/api/symbols`;
 const STATIC_SYMBOLS_URL = "../data/symbols.json";
-const CALENDAR_URL = "/api/calendar";
-const EXCHANGE_BALANCES_URL = "/api/exchange-balances";
-const ETF_FLOWS_URL = "/api/etf-flows";
-const WORKER_API_BASE_URL = location.hostname.endsWith(".github.io")
-  ? "https://frvp-alerts-worker.jiaxu99-w.workers.dev"
-  : "";
-const NEWS_URL = `${WORKER_API_BASE_URL}/api/news`;
-const EMAIL_ALERTS_URL = `${WORKER_API_BASE_URL}/api/email-alerts`;
+const CALENDAR_URL = `${APPWRITE_API_BASE}/api/calendar`;
+const EXCHANGE_BALANCES_URL = `${APPWRITE_API_BASE}/api/exchange-balances`;
+const ETF_FLOWS_URL = `${APPWRITE_API_BASE}/api/etf-flows`;
+const NEWS_URL = `${APPWRITE_API_BASE}/api/news`;
+const EMAIL_ALERTS_URL = `${APPWRITE_API_BASE}/api/email-alerts`;
 const STATIC_CALENDAR_URL = "../data/calendar_events.json";
 const WSCN_CALENDAR_URL = "https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas";
 const TIMEFRAMES = ["4h", "1d", "1w"];
@@ -182,9 +188,9 @@ function updateHeaderTitle() {
 async function loadKlines(symbolId) {
   const entries = await Promise.all(
     TIMEFRAMES.map(async (tf) => {
-      const apiPath = `/api/klines?symbol=${encodeURIComponent(symbolId)}&tf=${encodeURIComponent(tf)}`;
+      const storageUrl = appwriteStorageUrl(`${symbolId}_${tf}`);
       const staticPath = `../data/${encodeURIComponent(symbolId)}/klines_${encodeURIComponent(tf)}.json`;
-      return [tf, await fetchJsonWithFallback(apiPath, staticPath)];
+      return [tf, await fetchJsonWithFallback(storageUrl, staticPath)];
     })
   );
   for (const [tf, data] of entries) state.klines[tf] = data;
@@ -219,9 +225,9 @@ async function ensure1hTrapsIfEnabled() {
 
 async function loadAndDetect1hTraps() {
   try {
-    const apiPath = `/api/klines?symbol=${encodeURIComponent(state.symbolId)}&tf=1h`;
+    const storageUrl = appwriteStorageUrl(`${state.symbolId}_1h`);
     const staticPath = `../data/${encodeURIComponent(state.symbolId)}/klines_1h.json`;
-    const klines1h = await fetchJsonWithFallback(apiPath, staticPath);
+    const klines1h = await fetchJsonWithFallback(storageUrl, staticPath);
     if (!Array.isArray(klines1h) || klines1h.length === 0) {
       state.traps1h = [];
       state.klines1h = null;
@@ -389,7 +395,7 @@ function getLastPrice() {
 
 async function loadLivePrice(symbolId) {
   try {
-    const res = await fetch(`/api/ticker?symbol=${encodeURIComponent(symbolId)}`, { cache: "no-store" });
+    const res = await fetch(`${APPWRITE_API_BASE}/api/ticker?symbol=${encodeURIComponent(symbolId)}`, { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const j = await res.json();
     if (j && typeof j.price === "number") {

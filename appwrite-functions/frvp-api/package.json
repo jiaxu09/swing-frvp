@@ -1,0 +1,10 @@
+{
+  "name": "frvp-api",
+  "version": "1.0.0",
+  "description": "Public HTTP API for FRVP PWA (news, ticker, calendar, email-alerts, symbols, market cache)",
+  "type": "module",
+  "main": "src/main.js",
+  "dependencies": {
+    "node-appwrite": "^33.0.0"
+  }
+}
