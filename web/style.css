@@ -802,6 +802,8 @@ main {
 .crypto-news-empty { color: var(--text-muted); padding: 8px 0; font-size: 11px; }
 .crypto-news-foot { margin-top: 6px; }
 
+#email-alerts-panel { border-top: 1px solid var(--glass-border-subtle); }
+
 .events-title {
   color: var(--text-muted);
   font-weight: 600;

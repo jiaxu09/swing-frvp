@@ -154,7 +154,15 @@ export async function checkTrapAlerts(env, log) {
   }
 
   for (const a of pendingAlerts) {
-    await env.FRVP_ALERTS_KV.put(a.key, '1', { expirationTtl: 60 * 60 * 24 * 120 });
+    await env.FRVP_ALERTS_KV.put(a.key, '1', {
+      expirationTtl: 60 * 60 * 24 * 120,
+      metadata: {
+        kind: 'TRAP', symbol: a.symbol, tf: a.tf, type: a.trap.type,
+        label: a.trap.type === 'BULL_TRAP' ? '诱多陷阱' : '诱空陷阱',
+        detail: `扫荡 ${a.trap.sweepExtreme} · 收回 ${a.trap.reclaimClose}`,
+        sentAt: new Date(nowMs).toISOString(),
+      },
+    });
   }
   for (const u of kvBaselineUpdates) {
     await env.FRVP_ALERTS_KV.put(u.stateKey, String(u.newBaseline));

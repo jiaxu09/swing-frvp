@@ -141,6 +141,52 @@ async function handleApi(req, res, urlObj) {
     }
   }
 
+  if (pathname === '/api/email-alerts') {
+    const rows = await cachedQuery('email-alerts', async () => {
+      const db = await getDb();
+      const limit = 10;
+      const [va, trap, fvg] = await Promise.all([
+        db.collection('va_breakout_alerts')
+          .find({}, { projection: { _id: 0 } })
+          .sort({ sentAt: -1 }).limit(limit).toArray()
+          .then(rows => rows.map(r => ({
+            kind: 'VA_BREAKOUT',
+            symbol: r.symbol,
+            tf: r.timeframe,
+            label: r.type === 'VAH_BREAK_UP' ? '大阳线收盘站上 VAH' : '大阴线收盘跌破 VAL',
+            detail: `${r.pctMove > 0 ? '+' : ''}${Number(r.pctMove).toFixed(2)}% · 水平 ${r.level}`,
+            sentAt: r.sentAt,
+          }))),
+        db.collection('trap_alerts')
+          .find({}, { projection: { _id: 0 } })
+          .sort({ sentAt: -1 }).limit(limit).toArray()
+          .then(rows => rows.map(r => ({
+            kind: 'TRAP',
+            symbol: r.symbol,
+            tf: r.timeframe,
+            label: r.type === 'BULL_TRAP' ? '诱多陷阱' : '诱空陷阱',
+            detail: `扫荡 ${r.sweepExtreme} · 收回 ${r.reclaimClose}`,
+            sentAt: r.sentAt,
+          }))),
+        db.collection('candle_fvg_alerts')
+          .find({}, { projection: { _id: 0 } })
+          .sort({ sentAt: -1 }).limit(limit).toArray()
+          .then(rows => rows.map(r => ({
+            kind: 'FVG',
+            symbol: r.symbol,
+            tf: r.timeframe,
+            label: r.type === 'BULLISH_FVG' ? '看涨FVG' : '看跌FVG',
+            detail: `缺口 ${r.gapLow} - ${r.gapHigh}`,
+            sentAt: r.sentAt,
+          }))),
+      ]);
+      return [...va, ...trap, ...fvg]
+        .sort((a, b) => new Date(b.sentAt) - new Date(a.sentAt))
+        .slice(0, limit);
+    });
+    return sendJson(res, 200, { items: rows, updatedAt: new Date().toISOString() });
+  }
+
   if (pathname === '/api/health') {
     const db = await getDb();
     await db.command({ ping: 1 });

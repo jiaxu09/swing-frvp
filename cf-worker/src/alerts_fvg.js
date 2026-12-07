@@ -150,7 +150,15 @@ export async function checkFvgAlerts(env, log) {
   }
 
   for (const a of pendingAlerts) {
-    await env.FRVP_ALERTS_KV.put(a.key, '1', { expirationTtl: 60 * 60 * 24 * 120 });
+    await env.FRVP_ALERTS_KV.put(a.key, '1', {
+      expirationTtl: 60 * 60 * 24 * 120,
+      metadata: {
+        kind: 'FVG', symbol: a.symbol, tf: a.tf, type: a.fvg.type,
+        label: a.fvg.type === 'BULLISH_FVG' ? '看涨FVG' : '看跌FVG',
+        detail: `缺口 ${a.fvg.gapLow} - ${a.fvg.gapHigh}`,
+        sentAt: new Date(nowMs).toISOString(),
+      },
+    });
   }
   for (const u of kvBaselineUpdates) {
     await env.FRVP_ALERTS_KV.put(u.stateKey, String(u.newBaseline));

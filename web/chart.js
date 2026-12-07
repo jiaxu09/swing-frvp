@@ -12,7 +12,11 @@ const STATIC_SYMBOLS_URL = "../data/symbols.json";
 const CALENDAR_URL = "/api/calendar";
 const EXCHANGE_BALANCES_URL = "/api/exchange-balances";
 const ETF_FLOWS_URL = "/api/etf-flows";
-const NEWS_URL = "/api/news";
+const WORKER_API_BASE_URL = location.hostname.endsWith(".github.io")
+  ? "https://frvp-alerts-worker.jiaxu99-w.workers.dev"
+  : "";
+const NEWS_URL = `${WORKER_API_BASE_URL}/api/news`;
+const EMAIL_ALERTS_URL = `${WORKER_API_BASE_URL}/api/email-alerts`;
 const STATIC_CALENDAR_URL = "../data/calendar_events.json";
 const WSCN_CALENDAR_URL = "https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas";
 const TIMEFRAMES = ["4h", "1d", "1w"];
@@ -539,6 +543,40 @@ function renderCryptoNews(payload = {}) {
     const href = /^https?:\/\//i.test(item.url || "") ? item.url : "#";
     const date = item.publishedAt && Number.isFinite(Date.parse(item.publishedAt)) ? new Date(item.publishedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "时间未知";
     return `<a class="crypto-news-item" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"><span class="crypto-news-meta"><b>${escapeHtml(item.source || "快讯")}</b><time>${escapeHtml(date)}</time></span><span class="crypto-news-title">${escapeHtml(item.title || "")}</span></a>`;
+  }).join("");
+}
+
+async function loadEmailAlerts() {
+  const status = document.getElementById("email-alerts-status");
+  const list = document.getElementById("email-alerts-list");
+  if (!status || !list) return;
+  try {
+    const response = await fetch(EMAIL_ALERTS_URL, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = await response.json();
+    state.emailAlerts = Array.isArray(payload.items) ? payload.items.slice(0, 10) : [];
+    state.emailAlertsUpdatedAt = payload.updatedAt || null;
+    renderEmailAlerts();
+  } catch (err) {
+    status.textContent = "告警暂时不可用";
+    if (!state.emailAlerts || !state.emailAlerts.length) list.innerHTML = '<div class="crypto-news-empty">暂时无法获取告警</div>';
+    console.warn("加载邮件告警失败:", err.message);
+  }
+}
+
+function renderEmailAlerts() {
+  const status = document.getElementById("email-alerts-status");
+  const list = document.getElementById("email-alerts-list");
+  if (!status || !list) return;
+  const items = (state.emailAlerts || []).slice(0, 10);
+  status.textContent = state.emailAlertsUpdatedAt ? `更新于 ${new Date(state.emailAlertsUpdatedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : "等待数据";
+  if (!items.length) {
+    list.innerHTML = '<div class="crypto-news-empty">暂无告警</div>';
+    return;
+  }
+  list.innerHTML = items.map(item => {
+    const date = item.sentAt && Number.isFinite(Date.parse(item.sentAt)) ? new Date(item.sentAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "时间未知";
+    return `<div class="crypto-news-item"><span class="crypto-news-meta"><b>${escapeHtml(item.symbol || "")} ${escapeHtml(item.tf || "")}</b><time>${escapeHtml(date)}</time></span><span class="crypto-news-title">${escapeHtml(item.label || "")} · ${escapeHtml(item.detail || "")}</span></div>`;
   }).join("");
 }
 
@@ -1554,6 +1592,8 @@ async function main() {
   }, 3 * 1000);
 
   setInterval(loadCryptoNews, 60 * 1000);
+  await loadEmailAlerts();
+  setInterval(loadEmailAlerts, 60 * 1000);
 
   setInterval(async () => {
     const activeId = state.symbolId;

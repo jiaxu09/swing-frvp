@@ -1,6 +1,7 @@
 import { checkTrapAlerts } from './alerts_trap.js';
 import { checkFvgAlerts } from './alerts_fvg.js';
 import { checkVaBreakoutAlerts } from './alerts_va.js';
+import { handlePublicApiRequest } from './public_api.js';
 
 async function runAllChecks(env) {
   const logs = [];
@@ -60,6 +61,9 @@ export default {
   // internet can't spam-trigger checks / emails.
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    const publicApiResponse = await handlePublicApiRequest(request, env, url);
+    if (publicApiResponse) return publicApiResponse;
+
     const clientToken = extractClientToken(request, url);
     const expectedToken = env.CRON_SHARED_SECRET;
 

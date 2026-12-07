@@ -209,7 +209,17 @@ export async function checkVaBreakoutAlerts(env, log, pctThreshold = DEFAULT_PCT
   }
 
   for (const a of pendingAlerts) {
-    await env.FRVP_ALERTS_KV.put(a.key, '1', { expirationTtl: 60 * 60 * 24 * 120 });
+    await env.FRVP_ALERTS_KV.put(a.key, '1', {
+      expirationTtl: 60 * 60 * 24 * 120,
+      metadata: {
+        kind: 'VA_BREAKOUT', symbol: a.symbol, tf: a.tf, type: a.breakout.type,
+        label: a.breakout.type === 'VAH_BREAK_UP' ? '大阳线收盘站上 VAH'
+          : a.breakout.type === 'VOL_VAH_BREAK_UP' ? '放量突破 VAH'
+            : a.breakout.type === 'VOL_VAL_BREAK_DOWN' ? '放量跌破 VAL' : '大阴线收盘跌破 VAL',
+        detail: `${a.breakout.pctMove > 0 ? '+' : ''}${a.breakout.pctMove.toFixed(2)}% · 水平 ${a.breakout.level}`,
+        sentAt: new Date(nowMs).toISOString(),
+      },
+    });
   }
   for (const u of kvBaselineUpdates) {
     await env.FRVP_ALERTS_KV.put(u.stateKey, String(u.newBaseline));
