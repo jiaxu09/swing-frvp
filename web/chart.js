@@ -186,26 +186,17 @@ async function loadKlines(symbolId) {
   for (const [tf, data] of entries) state.klines[tf] = data;
 
   if (isFrvpEnabledSymbol(symbolId)) {
-    const frvpEntries = await Promise.all(
-      TIMEFRAMES.map(async (tf) => {
-        const apiPath = `/api/frvp?symbol=${encodeURIComponent(symbolId)}&tf=${encodeURIComponent(tf)}`;
-        const staticPath = `../data/${encodeURIComponent(symbolId)}/frvp_${encodeURIComponent(tf)}.json`;
-        try {
-          const rows = await fetchJsonWithFallback(apiPath, staticPath);
-          if (Array.isArray(rows) && rows.length > 0) return [tf, rows];
-        } catch (err) {
-          console.warn(`FRVP load fallback for ${tf}:`, err.message);
-        }
-        return [
-          tf,
-          computeAllBarsFRVP(state.klines[tf], {
-            swingSize: FRVP_SWING_SIZE,
-            rowSize: FRVP_ROW_SIZE,
-            valueAreaPct: FRVP_VA_PCT,
-          }),
-        ];
-      })
-    );
+    // Always compute FRVP locally from klines. The precomputed frvp_*.json
+    // snapshot files are not kept up to date by the auto-update workflow and
+    // were serving stale history (stuck days behind), so stop reading them.
+    const frvpEntries = TIMEFRAMES.map((tf) => [
+      tf,
+      computeAllBarsFRVP(state.klines[tf], {
+        swingSize: FRVP_SWING_SIZE,
+        rowSize: FRVP_ROW_SIZE,
+        valueAreaPct: FRVP_VA_PCT,
+      }),
+    ]);
     for (const [tf, data] of frvpEntries) state.frvpHistory[tf] = data;
   } else {
     state.frvpHistory = {};
