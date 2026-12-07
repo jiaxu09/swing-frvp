@@ -5,6 +5,9 @@ import { formatNzt, formatPrice, escapeHtml } from './format.js';
 const TIMEFRAMES = ['1d', '1w'];
 const TF_STEP_MS = { '1d': 24 * 3600 * 1000, '1w': 7 * 24 * 3600 * 1000 };
 const MAX_CATCHUP_AGE_MS = { '1d': 30 * 24 * 3600 * 1000, '1w': 60 * 24 * 3600 * 1000 };
+// Detection only ever looks at the last 3 closed candles -- cap the read
+// window per timeframe instead of pulling the full klines history.
+const QUERY_WINDOW_MS = { '1d': 90 * 24 * 3600 * 1000, '1w': 180 * 24 * 3600 * 1000 };
 
 function getClosedKlines(klines, tf, nowMs) {
   const step = TF_STEP_MS[tf];
@@ -101,6 +104,8 @@ export async function checkFvgAlerts(env, log) {
       const rawKlines = await find(env, 'klines', { symbol: sym.id, timeframe: tf }, {
         projection: { _id: 0, time: 1, open: 1, high: 1, low: 1, close: 1, volume: 1, close_time: 1 },
         sort: { time: 1 },
+        extraWhere: 'time >= ?',
+        extraParams: [nowMs - QUERY_WINDOW_MS[tf]],
       });
       const closedKlines = getClosedKlines(rawKlines, tf, nowMs);
       if (closedKlines.length < 3) continue;

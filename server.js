@@ -2,7 +2,7 @@ require('dotenv').config();
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const d1 = require('./lib/d1');
+const { getDb } = require('./lib/mongo');
 
 const PORT = Number(process.env.PORT || 8000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -26,13 +26,13 @@ const KLINES_WINDOW_MS = {
 const RESPONSE_CACHE_TTL_MS = 30 * 1000;
 const responseCache = new Map();
 
-async function cachedQuery(cacheKey, sql, params = []) {
+async function cachedQuery(cacheKey, fn) {
   const now = Date.now();
   const cached = responseCache.get(cacheKey);
   if (cached && now - cached.ts < RESPONSE_CACHE_TTL_MS) {
     return cached.rows;
   }
-  const rows = await d1.query(sql, params);
+  const rows = await fn();
   responseCache.set(cacheKey, { rows, ts: now });
   return rows;
 }
@@ -142,12 +142,16 @@ async function handleApi(req, res, urlObj) {
   }
 
   if (pathname === '/api/health') {
-    await d1.query('SELECT 1 AS ok');
+    const db = await getDb();
+    await db.command({ ping: 1 });
     return sendJson(res, 200, { ok: true });
   }
 
   if (pathname === '/api/symbols') {
-    const rows = await cachedQuery('symbols', 'SELECT id, symbol, source FROM symbols ORDER BY sort_order ASC');
+    const rows = await cachedQuery('symbols', async () => {
+      const db = await getDb();
+      return db.collection('symbols').find({}, { projection: { _id: 0 } }).sort({ order: 1 }).toArray();
+    });
     return sendJson(res, 200, rows);
   }
 
@@ -157,11 +161,16 @@ async function handleApi(req, res, urlObj) {
     if (!symbol || !VALID_TIMEFRAMES.has(tf)) {
       return sendError(res, 400, 'Invalid symbol or tf parameter');
     }
-    const rows = await cachedQuery(
-      `klines:${symbol}:${tf}`,
-      'SELECT time, open, high, low, close, volume, close_time FROM klines WHERE symbol = ? AND timeframe = ? AND time >= ? ORDER BY time ASC',
-      [symbol, tf, Date.now() - KLINES_WINDOW_MS[tf]]
-    );
+    const rows = await cachedQuery(`klines:${symbol}:${tf}`, async () => {
+      const db = await getDb();
+      return db.collection('klines')
+        .find(
+          { symbol, timeframe: tf, time: { $gte: Date.now() - KLINES_WINDOW_MS[tf] } },
+          { projection: { _id: 0, time: 1, open: 1, high: 1, low: 1, close: 1, volume: 1, close_time: 1 } }
+        )
+        .sort({ time: 1 })
+        .toArray();
+    });
     return sendJson(res, 200, rows);
   }
 
@@ -171,18 +180,23 @@ async function handleApi(req, res, urlObj) {
     if (!symbol || !VALID_TIMEFRAMES.has(tf)) {
       return sendError(res, 400, 'Invalid symbol or tf parameter');
     }
-    const rows = await cachedQuery(
-      `frvp:${symbol}:${tf}`,
-      'SELECT time, vah, val, poc FROM frvp_snapshots WHERE symbol = ? AND timeframe = ? AND time >= ? ORDER BY time ASC',
-      [symbol, tf, Date.now() - KLINES_WINDOW_MS[tf]]
-    );
+    const rows = await cachedQuery(`frvp:${symbol}:${tf}`, async () => {
+      const db = await getDb();
+      return db.collection('frvp_snapshots')
+        .find(
+          { symbol, timeframe: tf, time: { $gte: Date.now() - KLINES_WINDOW_MS[tf] } },
+          { projection: { _id: 0, time: 1, vah: 1, val: 1, poc: 1, top: 1, bottom: 1, highStrength: 1, lowStrength: 1, bars: 1, startTime: 1, close_time: 1 } }
+        )
+        .sort({ time: 1 })
+        .toArray();
+    });
     return sendJson(res, 200, rows);
   }
 
   if (pathname === '/api/ticker') {
     const symbol = (searchParams.get('symbol') || '').trim();
-    const rows = await d1.query('SELECT id, symbol, source FROM symbols WHERE id = ?', [symbol]);
-    const sym = rows[0];
+    const db = await getDb();
+    const sym = await db.collection('symbols').findOne({ id: symbol }, { projection: { _id: 0 } });
     if (!sym) {
       return sendError(res, 400, 'Unknown symbol');
     }
@@ -213,12 +227,13 @@ async function handleApi(req, res, urlObj) {
       return sendError(res, 400, 'Invalid symbol parameter');
     }
     const freshSince = Date.now() - 2 * 60 * 60 * 1000;
-    const rows = await cachedQuery(
-      `exbal:${symbol}`,
-      'SELECT payload, updated_at FROM exchange_balances WHERE symbol = ? AND updated_at >= ?',
-      [symbol, freshSince]
-    );
-    const doc = rows[0] ? JSON.parse(rows[0].payload) : null;
+    const rows = await cachedQuery(`exbal:${symbol}`, async () => {
+      const db = await getDb();
+      return db.collection('exchange_balances')
+        .find({ symbol, updated_at: { $gte: freshSince } }, { projection: { _id: 0, payload: 1, updated_at: 1 } })
+        .toArray();
+    });
+    const doc = rows[0] ? (typeof rows[0].payload === 'string' ? JSON.parse(rows[0].payload) : rows[0].payload) : null;
     return sendJson(res, 200, doc);
   }
 
@@ -228,21 +243,27 @@ async function handleApi(req, res, urlObj) {
       return sendError(res, 400, 'Invalid symbol parameter');
     }
     const freshSince = Date.now() - 36 * 60 * 60 * 1000;
-    const rows = await cachedQuery(
-      `etf:${symbol}`,
-      'SELECT payload, updated_at FROM etf_flows WHERE symbol = ? AND updated_at >= ?',
-      [symbol, freshSince]
-    );
-    const doc = rows[0] ? JSON.parse(rows[0].payload) : null;
+    const rows = await cachedQuery(`etf:${symbol}`, async () => {
+      const db = await getDb();
+      return db.collection('etf_flows')
+        .find({ symbol, updated_at: { $gte: freshSince } }, { projection: { _id: 0, payload: 1, updated_at: 1 } })
+        .toArray();
+    });
+    const doc = rows[0] ? (typeof rows[0].payload === 'string' ? JSON.parse(rows[0].payload) : rows[0].payload) : null;
     return sendJson(res, 200, doc);
   }
 
   if (pathname === '/api/calendar') {
-    const rows = await cachedQuery(
-      'calendar',
-      "SELECT id, time, country, importance, title FROM calendar_events WHERE country = '美国' AND importance >= 4 AND time > ? ORDER BY time ASC",
-      [Date.now()]
-    );
+    const rows = await cachedQuery('calendar', async () => {
+      const db = await getDb();
+      return db.collection('calendar_events')
+        .find(
+          { country: '美国', importance: { $gte: 4 }, time: { $gt: Date.now() } },
+          { projection: { _id: 0, id: 1, time: 1, country: 1, importance: 1, title: 1 } }
+        )
+        .sort({ time: 1 })
+        .toArray();
+    });
     return sendJson(res, 200, { events: rows });
   }
 

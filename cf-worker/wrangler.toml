@@ -15,6 +15,14 @@ d1_databases = [
   { binding = "frvp_data", database_name = "frvp-data", database_id = "4acae77d-50f4-4c64-a21a-11d90a9877dd" }
 ]
 
+# Native Cloudflare Cron Trigger: runs 1 minute after every 4h UTC candle
+# close (00:01, 04:01, 08:01, 12:01, 16:01, 20:01 UTC), independent of any
+# external polling service like cron-job.org. This guarantees the va/trap/
+# fvg checks run promptly right after a new 4h candle closes, with only
+# 6 runs/day (negligible D1 read impact).
+[triggers]
+crons = ["1 0,4,8,12,16,20 * * *"]
+
 # Secrets (set with `npx wrangler secret put <NAME>`, do NOT put values here):
 #   RESEND_API         Resend API key
 #   ALERT_EMAIL_TO     recipient address

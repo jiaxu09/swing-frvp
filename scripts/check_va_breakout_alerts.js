@@ -27,8 +27,9 @@ const TIMEFRAME = '4h';
 const TF_STEP_MS = 4 * 3600 * 1000;
 const MAX_CATCHUP_AGE_MS = 14 * 24 * 3600 * 1000;
 const DEFAULT_PCT_THRESHOLD = 3.5;
-// null => resolved at runtime from the `symbols` collection (all configured symbols).
-const DEFAULT_SYMBOLS = null;
+// Only BTC: backtesting showed the "big 4H candle breaks VA" edge only
+// holds up for BTC; other symbols produced noise, not signal.
+const DEFAULT_SYMBOLS = ['BTC'];
 
 const NZ_FORMATTER = new Intl.DateTimeFormat('en-NZ', {
   timeZone: 'Pacific/Auckland',
@@ -191,10 +192,7 @@ async function main() {
 
   await alertsCol.createIndex({ key: 1 }, { unique: true, name: 'uniq_va_breakout_alert_key' });
 
-  let symbolRows = opts.symbols
-    ? opts.symbols.map((id) => ({ id }))
-    : await db.collection('symbols').find({}, { projection: { _id: 0 } }).sort({ order: 1 }).toArray();
-  const symbols = symbolRows.map((s) => s.id);
+  const symbols = opts.symbols || DEFAULT_SYMBOLS;
   const pendingAlerts = [];
   const stateUpdates = [];
 

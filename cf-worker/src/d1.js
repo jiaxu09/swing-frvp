@@ -11,6 +11,13 @@ export async function find(env, table, filter = {}, options = {}) {
     conditions.push(`${key} = ?`);
     params.push(value);
   }
+  // Optional raw SQL condition (e.g. a time-range cutoff) to avoid reading
+  // a table's full history on every cron tick -- this is what was blowing
+  // through the D1 daily read-row quota.
+  if (options.extraWhere) {
+    conditions.push(options.extraWhere);
+    params.push(...(options.extraParams || []));
+  }
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
   let orderClause = '';

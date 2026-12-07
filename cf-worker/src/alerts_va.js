@@ -6,6 +6,7 @@ const TIMEFRAME = '4h';
 const TF_STEP_MS = 4 * 3600 * 1000;
 const MAX_CATCHUP_AGE_MS = 14 * 24 * 3600 * 1000;
 const DEFAULT_PCT_THRESHOLD = 3.5;
+const VOLUME_SMA_LEN = 20;
 
 function getClosedKlines(klines, nowMs) {
   return klines.filter((k) => {
@@ -27,6 +28,36 @@ function detectVaBreakout(kline, frvpSnap, pctThreshold) {
   return null;
 }
 
+// Volume-confirmed breakout: no %-move threshold required, but the
+// candle must break cleanly across VAH/VAL *and* its volume must exceed
+// the 20-bar average volume (i.e. it's a "放量" candle), to filter out
+// low-conviction noise breaks.
+function detectVolumeVaBreakout(closedKlines, idx, frvpSnap) {
+  if (!frvpSnap || frvpSnap.vah == null || frvpSnap.val == null) return null;
+  if (idx < VOLUME_SMA_LEN) return null;
+  const kline = closedKlines[idx];
+  const { open, close, volume } = kline;
+  if (volume == null) return null;
+
+  let volSum = 0;
+  for (let i = idx - VOLUME_SMA_LEN; i < idx; i++) {
+    const v = closedKlines[i].volume;
+    if (v == null) return null;
+    volSum += v;
+  }
+  const volSma20 = volSum / VOLUME_SMA_LEN;
+  if (!(volume > volSma20)) return null;
+
+  const pctMove = ((close - open) / open) * 100;
+  if (open <= frvpSnap.vah && close > frvpSnap.vah) {
+    return { type: 'VOL_VAH_BREAK_UP', pctMove, level: frvpSnap.vah, volume, volSma20 };
+  }
+  if (open >= frvpSnap.val && close < frvpSnap.val) {
+    return { type: 'VOL_VAL_BREAK_DOWN', pctMove, level: frvpSnap.val, volume, volSma20 };
+  }
+  return null;
+}
+
 function makeAlertKey(symbol, tf, kline, breakout) {
   return `va:${symbol}:${tf}:${breakout.type}:${kline.time}:${Math.round(breakout.level * 100)}`;
 }
@@ -37,30 +68,47 @@ function buildEmailPayload(alerts, nowMs) {
   const prefix = '[FRVP 大K穿VA信号]';
   const subject = `${prefix} 检测到 ${alerts.length} 个新信号 (${summaryTags}${more})`;
 
+  const typeLabel = (type) => {
+    switch (type) {
+      case 'VAH_BREAK_UP': return '大阳线突破VAH (VAH_BREAK_UP)';
+      case 'VAL_BREAK_DOWN': return '大阴线跌破VAL (VAL_BREAK_DOWN)';
+      case 'VOL_VAH_BREAK_UP': return '放量突破VAH (VOL_VAH_BREAK_UP)';
+      case 'VOL_VAL_BREAK_DOWN': return '放量跌破VAL (VOL_VAL_BREAK_DOWN)';
+      default: return type;
+    }
+  };
+  const isUpType = (type) => type === 'VAH_BREAK_UP' || type === 'VOL_VAH_BREAK_UP';
+
   const lines = [`触发模式: 定时自动检测 (Cloudflare Worker)`, `检测时间: ${formatNzt(nowMs)}`, `新信号数: ${alerts.length}`, ''];
   for (const a of alerts) {
     const b = a.breakout;
-    const isUp = b.type === 'VAH_BREAK_UP';
-    const cnType = isUp ? '大阳线突破VAH (VAH_BREAK_UP)' : '大阴线跌破VAL (VAL_BREAK_DOWN)';
+    const cnType = typeLabel(b.type);
     lines.push(
       `• [${a.symbol} | ${a.tf}] ${cnType}`,
       `  涨跌幅: ${b.pctMove > 0 ? '+' : ''}${b.pctMove.toFixed(2)}%`,
       `  突破水平: ${formatPrice(b.level)}`,
       `  收盘价: ${formatPrice(a.kline.close)} (${formatNzt(a.kline.time)})`,
-      ''
     );
+    if (b.volume != null && b.volSma20 != null) {
+      lines.push(`  成交量: ${b.volume.toFixed(2)} (SMA20: ${b.volSma20.toFixed(2)}, ${(b.volume / b.volSma20).toFixed(2)}x)`);
+    }
+    lines.push('');
   }
 
   const rowsHtml = alerts.map((a) => {
     const b = a.breakout;
-    const isUp = b.type === 'VAH_BREAK_UP';
+    const isUp = isUpType(b.type);
     const badgeColor = isUp ? '#16a34a' : '#dc2626';
-    const cnType = isUp ? '大阳线突破VAH' : '大阴线跌破VAL';
+    const cnType = typeLabel(b.type);
+    const volText = b.volume != null && b.volSma20 != null
+      ? `${(b.volume / b.volSma20).toFixed(2)}x SMA20`
+      : '-';
     return `<tr>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;"><b>${escapeHtml(a.symbol)}</b><br><span style="color:#6b7280;font-size:12px;">${escapeHtml(a.tf)}</span></td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;"><span style="color:${badgeColor};font-weight:bold;">${escapeHtml(cnType)}</span></td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">${b.pctMove > 0 ? '+' : ''}${b.pctMove.toFixed(2)}%</td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">${escapeHtml(formatPrice(b.level))}</td>
+      <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">${escapeHtml(volText)}</td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;"><b>${escapeHtml(formatPrice(a.kline.close))}</b><br><span style="color:#6b7280;font-size:12px;">${escapeHtml(formatNzt(a.kline.time))}</span></td>
     </tr>`;
   }).join('');
@@ -74,6 +122,7 @@ function buildEmailPayload(alerts, nowMs) {
         <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">信号类型</th>
         <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">涨跌幅</th>
         <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">突破水平</th>
+        <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">量能</th>
         <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">收盘价</th>
       </tr></thead>
       <tbody>${rowsHtml}</tbody>
@@ -90,15 +139,24 @@ export async function checkVaBreakoutAlerts(env, log, pctThreshold = DEFAULT_PCT
   const pendingAlerts = [];
   const kvBaselineUpdates = [];
 
+  // Only the most recent few closed 4h candles are ever relevant to this
+  // check (it only looks at the latest closed bar) -- cap the read window
+  // instead of pulling the whole klines history every run. Widened a bit
+  // beyond 14 days so there are always >=20 prior closed bars to compute
+  // the volume SMA20 for the volume-confirmed breakout check.
+  const QUERY_WINDOW_MS = 20 * 24 * 3600 * 1000; // 20 days of 4h candles
   for (const symbol of symbols) {
     const rawKlines = await find(env, 'klines', { symbol, timeframe: TIMEFRAME }, {
-      projection: { _id: 0, time: 1, open: 1, high: 1, low: 1, close: 1, close_time: 1 },
+      projection: { _id: 0, time: 1, open: 1, high: 1, low: 1, close: 1, close_time: 1, volume: 1 },
       sort: { time: 1 },
+      extraWhere: 'time >= ?',
+      extraParams: [nowMs - QUERY_WINDOW_MS],
     });
     const closedKlines = getClosedKlines(rawKlines, nowMs);
     if (closedKlines.length < 1) continue;
 
-    const latestClosed = closedKlines[closedKlines.length - 1];
+    const latestIdx = closedKlines.length - 1;
+    const latestClosed = closedKlines[latestIdx];
     const stateKey = `va_state:${symbol}:${TIMEFRAME}`;
     const existingBaseline = await env.FRVP_ALERTS_KV.get(stateKey);
     const latestClosedBarTime = latestClosed.time;
@@ -120,6 +178,17 @@ export async function checkVaBreakoutAlerts(env, log, pctThreshold = DEFAULT_PCT
         const alreadySent = await env.FRVP_ALERTS_KV.get(key);
         if (!alreadySent) {
           pendingAlerts.push({ symbol, tf: TIMEFRAME, kline: latestClosed, breakout, key });
+        }
+      }
+      // Volume-confirmed breakout: independent of the %-move threshold, so
+      // it can fire on its own, or alongside the pct-based breakout above
+      // (they use distinct alert keys / types so both can be reported).
+      const volBreakout = detectVolumeVaBreakout(closedKlines, latestIdx, frvpSnap);
+      if (volBreakout) {
+        const volKey = makeAlertKey(symbol, TIMEFRAME, latestClosed, volBreakout);
+        const volAlreadySent = await env.FRVP_ALERTS_KV.get(volKey);
+        if (!volAlreadySent) {
+          pendingAlerts.push({ symbol, tf: TIMEFRAME, kline: latestClosed, breakout: volBreakout, key: volKey });
         }
       }
     }

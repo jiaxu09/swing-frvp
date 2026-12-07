@@ -98,9 +98,16 @@ export async function checkTrapAlerts(env, log) {
   for (const sym of symbols) {
     const timeframes = sym.source === 'binance' ? ['1h', '4h', '1d', '1w'] : ['4h', '1d', '1w'];
     for (const tf of timeframes) {
+      // Cap the read window per timeframe to a few multiples of the
+      // catch-up window instead of reading the entire klines history on
+      // every cron tick (pivot/reclaim detection never needs more than
+      // this much lookback).
+      const QUERY_WINDOW_MS = MAX_CATCHUP_AGE_MS[tf] * 2;
       const rawKlines = await find(env, 'klines', { symbol: sym.id, timeframe: tf }, {
         projection: { _id: 0, time: 1, open: 1, high: 1, low: 1, close: 1, volume: 1, close_time: 1 },
         sort: { time: 1 },
+        extraWhere: 'time >= ?',
+        extraParams: [nowMs - QUERY_WINDOW_MS],
       });
       const closedKlines = getClosedKlines(rawKlines, tf, nowMs);
       if (closedKlines.length < 15) continue;
