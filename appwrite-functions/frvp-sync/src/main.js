@@ -156,6 +156,17 @@ export default async ({ req, res, log, error }) => {
       results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: true });
     }
 
+    await tablesDB.upsertRows({
+      databaseId: DB_ID,
+      tableId: 'alert_state',
+      rows: [{
+        $id: 'last_sync_ts',
+        state_key: 'last_sync_ts',
+        value: String(Date.now()),
+        updated_at: Date.now(),
+      }],
+    });
+
     return res.json({ ok: true, mode: isFull ? 'full-4h' : '1h-only', results, logs });
   } catch (err) {
     error(`[frvp-sync] Fatal error: ${err.stack || err.message}`);

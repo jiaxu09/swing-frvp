@@ -71,6 +71,19 @@ export default async ({ req, res, error }) => {
       return jsonRes(res, req, 200, { ok: true, backend: 'appwrite' });
     }
 
+    if (path === '/api/version') {
+      const tablesDB = createTablesClient(req);
+      const page = await tablesDB.listRows({
+        databaseId: DB_ID,
+        tableId: 'alert_state',
+        queries: [Query.equal('state_key', 'last_sync_ts'), Query.limit(1)],
+        total: false,
+        ttl: 30,
+      });
+      const row = rowData((page.rows || [])[0]);
+      return jsonRes(res, req, 200, { version: row?.value || '0' });
+    }
+
     if (path === '/api/cron-sync') {
       const expected = process.env.CRON_SHARED_SECRET || '';
       const provided = String(query.secret || req.headers['x-cron-secret'] || '');

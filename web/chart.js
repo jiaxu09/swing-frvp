@@ -13,10 +13,10 @@ const APPWRITE_BUCKET_ID = "chart_data";
 const APPWRITE_API_BASE = "https://frvp-api.sgp.appwrite.run";
 
 function appwriteStorageUrl(fileId, bust) {
-  // Appwrite Storage serves the ?view= response with a long HTTP max-age, so a
-  // time-bucketed query param is required or the browser/CDN will keep serving
-  // a stale chart JSON even though the file was replaced by frvp-sync.
-  const v = bust != null ? bust : Math.floor(Date.now() / 60000);
+  // Appwrite Storage serves ?view= with a long HTTP max-age; use frvp-sync's
+  // published dataVersion (or a 1-min fallback) so we only bypass cache when
+  // new klines were actually uploaded.
+  const v = bust != null ? bust : (state.dataVersion || Math.floor(Date.now() / 60000));
   return `${APPWRITE_ENDPOINT}/storage/buckets/${APPWRITE_BUCKET_ID}/files/${encodeURIComponent(fileId)}/view?project=${APPWRITE_PROJECT_ID}&v=${v}`;
 }
 
@@ -95,6 +95,7 @@ const state = {
   livePrice: null,         // 实时价格（轮询 /api/ticker 获得）
   livePriceLine: null,
   lastSig: "",
+  dataVersion: null,
   replay: {
     active: false,
     playing: false,
@@ -397,8 +398,32 @@ function getLastPrice() {
   return null;
 }
 
+async function loadDataVersion() {
+  try {
+    const res = await fetch(`${APPWRITE_API_BASE}/api/version`, { cache: "no-store" });
+    if (!res.ok) return null;
+    const j = await res.json();
+    return j && j.version ? String(j.version) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function loadLivePrice(symbolId) {
   try {
+    const sym = state.symbols.find(s => s.id === symbolId);
+    if (sym && sym.source === "binance") {
+      // Binance Spot data-api supports CORS directly, avoiding Appwrite Function executions.
+      const r = await fetch(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${encodeURIComponent(sym.symbol)}`, { cache: "no-store" });
+      if (r.ok) {
+        const j = await r.json();
+        const price = Number(j.price);
+        if (Number.isFinite(price)) {
+          state.livePrice = price;
+          return;
+        }
+      }
+    }
     const res = await fetch(`${APPWRITE_API_BASE}/api/ticker?symbol=${encodeURIComponent(symbolId)}`, { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const j = await res.json();
@@ -1572,6 +1597,7 @@ async function main() {
   await loadSymbols();
 
   status.textContent = `加载 ${state.symbolId} 数据…`;
+  state.dataVersion = await loadDataVersion();
   await Promise.all([loadKlines(state.symbolId), loadCalendarEvents(), loadExchangeBalances(state.symbolId), loadEtfFlows(state.symbolId), loadCryptoNews()]);
   state.lastSig = klinesSignature();
 
@@ -1592,36 +1618,73 @@ async function main() {
   renderLivePriceLine();
   renderLegend();
 
-  setInterval(async () => {
+  let tickerTick = 0;
+  const refreshLivePriceNow = async () => {
     const activeId = state.symbolId;
     await loadLivePrice(activeId);
     if (state.symbolId !== activeId) return;
     renderLivePriceLine();
     renderLegend();
+  };
+
+  setInterval(async () => {
+    if (document.hidden) return;
+    tickerTick += 1;
+    const sym = state.symbols.find(s => s.id === state.symbolId);
+    // Binance hits Binance directly (0 Appwrite usage); Yahoo polls every 15s via frvp-api.
+    if (sym && sym.source !== "binance" && tickerTick % 5 !== 0) return;
+    await refreshLivePriceNow();
     // 现价变化会影响多清/空清等的距离百分比标签，一并重绘
   }, 3 * 1000);
 
-  setInterval(loadCryptoNews, 60 * 1000);
+  setInterval(() => { if (!document.hidden) loadCryptoNews(); }, 60 * 1000);
   await loadEmailAlerts();
-  setInterval(loadEmailAlerts, 60 * 1000);
+  setInterval(() => { if (!document.hidden) loadEmailAlerts(); }, 60 * 1000);
 
-  setInterval(async () => {
+  const checkAndRefreshData = async () => {
     const activeId = state.symbolId;
     try {
-      await Promise.all([loadKlines(activeId), loadCalendarEvents(), loadExchangeBalances(activeId), loadEtfFlows(activeId)]);
+      const latestVersion = await loadDataVersion();
+      const hasNewKlines = !latestVersion || latestVersion !== state.dataVersion;
+      if (hasNewKlines) {
+        if (latestVersion) state.dataVersion = latestVersion;
+        await Promise.all([loadKlines(activeId), loadCalendarEvents(), loadExchangeBalances(activeId), loadEtfFlows(activeId)]);
+        if (state.symbolId === activeId && document.getElementById("toggle-1h-traps")?.checked && activeId === "BTC") {
+          await loadAndDetect1hTraps();
+        }
+      } else {
+        await loadCalendarEvents();
+      }
       renderEventsBar();
       if (state.symbolId !== activeId) return; // symbol changed mid-flight
       renderExchangeBalances();
       renderEtfFlows();
       const nextSig = klinesSignature();
-      if (nextSig !== state.lastSig) {
+      if (nextSig !== state.lastSig || hasNewKlines) {
         state.lastSig = nextSig;
         await fullRecomputeAndRender(false);
       }
     } catch (err) {
       console.warn("Auto-refresh check failed:", err.message);
     }
+  };
+
+  setInterval(() => {
+    if (!document.hidden) checkAndRefreshData();
   }, 3 * 60 * 1000);
+
+  let lastVisibleRefreshMs = Date.now();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    const now = Date.now();
+    refreshLivePriceNow();
+    if (now - lastVisibleRefreshMs > 30 * 1000) {
+      lastVisibleRefreshMs = now;
+      loadCryptoNews();
+      loadEmailAlerts();
+      checkAndRefreshData();
+    }
+  });
 
   // Fast-poll WallstreetCN during active data-release windows (15s) to catch actual values ASAP.
   setInterval(async () => {
