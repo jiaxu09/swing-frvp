@@ -91,9 +91,19 @@ export default async ({ req, res, log, error }) => {
       // Ignore lookup error and run full sync
     }
 
+    let bodyObj = {};
+    try {
+      const raw = typeof req.bodyRaw === 'string' ? req.bodyRaw : '';
+      if (raw.trim()) {
+        bodyObj = JSON.parse(raw);
+      }
+    } catch (_) {
+      // Ignore empty/non-JSON body on scheduled runs
+    }
+
     const isFull =
       req.query?.full === '1' ||
-      req.bodyJson?.full === true ||
+      bodyObj?.full === true ||
       current4hBucket > last4hBucket;
 
     const symPage = await tablesDB.listRows({
