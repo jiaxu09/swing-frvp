@@ -12,8 +12,12 @@ const APPWRITE_PROJECT_ID = "6b1700d7003bdf45157b";
 const APPWRITE_BUCKET_ID = "chart_data";
 const APPWRITE_API_BASE = "https://frvp-api.sgp.appwrite.run";
 
-function appwriteStorageUrl(fileId) {
-  return `${APPWRITE_ENDPOINT}/storage/buckets/${APPWRITE_BUCKET_ID}/files/${encodeURIComponent(fileId)}/view?project=${APPWRITE_PROJECT_ID}`;
+function appwriteStorageUrl(fileId, bust) {
+  // Appwrite Storage serves the ?view= response with a long HTTP max-age, so a
+  // time-bucketed query param is required or the browser/CDN will keep serving
+  // a stale chart JSON even though the file was replaced by frvp-sync.
+  const v = bust != null ? bust : Math.floor(Date.now() / 60000);
+  return `${APPWRITE_ENDPOINT}/storage/buckets/${APPWRITE_BUCKET_ID}/files/${encodeURIComponent(fileId)}/view?project=${APPWRITE_PROJECT_ID}&v=${v}`;
 }
 
 const SYMBOLS_URL = `${APPWRITE_API_BASE}/api/symbols`;
