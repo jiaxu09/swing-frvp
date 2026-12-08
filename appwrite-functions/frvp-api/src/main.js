@@ -1,4 +1,4 @@
-import { Client, TablesDB, Query } from 'node-appwrite';
+import { Client, TablesDB, Functions, ExecutionMethod, Query } from 'node-appwrite';
 import { getCryptoNews } from './news.js';
 
 const DB_ID = 'frvp';
@@ -42,13 +42,17 @@ function rowData(row) {
   return row.data && typeof row.data === 'object' ? row.data : row;
 }
 
-function createTablesClient(req) {
+function createClient(req) {
   const endpoint = process.env.APPWRITE_FUNCTION_API_ENDPOINT || 'https://sgp.cloud.appwrite.io/v1';
   const projectId = process.env.APPWRITE_FUNCTION_PROJECT_ID || '6b1700d7003bdf45157b';
   const apiKey = req.headers['x-appwrite-key'] || process.env.APPWRITE_API_KEY || '';
   const client = new Client().setEndpoint(endpoint).setProject(projectId);
   if (apiKey) client.setKey(apiKey);
-  return new TablesDB(client);
+  return client;
+}
+
+function createTablesClient(req) {
+  return new TablesDB(createClient(req));
 }
 
 export default async ({ req, res, error }) => {
@@ -65,6 +69,22 @@ export default async ({ req, res, error }) => {
   try {
     if (path === '/api/health' || path === '/health') {
       return jsonRes(res, req, 200, { ok: true, backend: 'appwrite' });
+    }
+
+    if (path === '/api/cron-sync') {
+      const expected = process.env.CRON_SHARED_SECRET || '';
+      const provided = String(query.secret || req.headers['x-cron-secret'] || '');
+      if (!expected || provided !== expected) {
+        return jsonRes(res, req, 403, { error: 'Forbidden' });
+      }
+      const functions = new Functions(createClient(req));
+      const exec = await functions.createExecution({
+        functionId: 'frvp-sync',
+        async: true,
+        xpath: '/?full=1',
+        method: ExecutionMethod.POST,
+      });
+      return jsonRes(res, req, 202, { ok: true, executionId: exec.$id, status: exec.status });
     }
 
     if (path === '/api/news') {
