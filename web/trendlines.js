@@ -28,8 +28,10 @@ function computeTrendlines(klines, params) {
   const tfStepMs = params.tfStepMs || 0;
   const tfHorizonBars = params.tfHorizonBars != null ? params.tfHorizonBars : 15;
 
-  const upperRaw = buildRawLine(highs);
-  const lowerRaw = buildRawLine(lows);
+  // Prefer anchored tangent lines (mimics manual drawing); fall back to the
+  // legacy "connect last two pivots" line when no valid tangent exists.
+  const upperRaw = buildTangentLine(klines, highs, "upper") || buildRawLine(highs);
+  const lowerRaw = buildTangentLine(klines, lows, "lower") || buildRawLine(lows);
 
   let maxEndTime = tfStepMs > 0 ? lastBar.time + tfHorizonBars * tfStepMs : lastBar.time;
 
@@ -60,6 +62,60 @@ function buildRawLine(pivotList) {
     p1: { time: p1.time, price: p1.price },
     p2: { time: p2.time, price: p2.price },
     slope,
+  };
+}
+
+/**
+ * Anchored tangent trend line.
+ *  - lower: anchor = lowest low since the 2nd-to-last L pivot; the line from the
+ *    anchor with the MINIMUM slope to any later low is the support tangent
+ *    (no later low is below it). Valid only if slope > 0.
+ *  - upper: mirrored with highs, MAXIMUM slope, valid only if slope < 0.
+ * Minimum is anchor + 1 tangent point; `touches` (within TANGENT_TOUCH_TOL)
+ * is reported as a strength indicator.
+ */
+const TANGENT_MIN_GAP_BARS = 3;   // tangent point must be >= 3 bars after anchor
+const TANGENT_TOUCH_TOL = 0.0015; // 0.15% counts as a touch
+
+function buildTangentLine(klines, pivotList, side) {
+  const n = klines.length;
+  if (n < 10) return null;
+  const isLower = side === "lower";
+  const val = (k) => (isLower ? k.low : k.high);
+
+  // Search window starts at the 2nd-to-last pivot of this side (or 100 bars back).
+  let from = Math.max(0, n - 100);
+  if (pivotList.length >= 2) from = pivotList[pivotList.length - 2].barIndex;
+  else if (pivotList.length === 1) from = pivotList[0].barIndex;
+
+  // Anchor = extreme of the window (exclude the still-forming last bar).
+  const last = n - 2;
+  let a = from;
+  for (let i = from; i <= last; i++) {
+    if (isLower ? val(klines[i]) < val(klines[a]) : val(klines[i]) > val(klines[a])) a = i;
+  }
+  const pa = val(klines[a]), ta = klines[a].time;
+
+  let best = null, bestSlope = null;
+  for (let j = a + TANGENT_MIN_GAP_BARS; j <= last; j++) {
+    const s = (val(klines[j]) - pa) / (klines[j].time - ta);
+    if (bestSlope === null || (isLower ? s < bestSlope : s > bestSlope)) { bestSlope = s; best = j; }
+  }
+  if (best === null) return null;
+  if (isLower ? bestSlope <= 0 : bestSlope >= 0) return null;
+
+  let touches = 1;
+  for (let j = a + 1; j <= last; j++) {
+    const lineVal = pa + bestSlope * (klines[j].time - ta);
+    if (Math.abs(val(klines[j]) - lineVal) / lineVal <= TANGENT_TOUCH_TOL) touches++;
+  }
+  const p2 = klines[best];
+  return {
+    p1: { time: ta, price: pa },
+    p2: { time: p2.time, price: val(p2) },
+    slope: bestSlope,
+    touches,
+    mode: "tangent",
   };
 }
 
@@ -153,5 +209,5 @@ function upperBound(arr, target) {
 
 if (typeof module !== "undefined" && module.exports) {
   const existing = module.exports || {};
-  module.exports = Object.assign(existing, { computeTrendlines, buildRawLine, computeApex, projectLine });
+  module.exports = Object.assign(existing, { computeTrendlines, buildRawLine, buildTangentLine, computeApex, projectLine });
 }
