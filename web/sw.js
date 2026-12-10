@@ -2,7 +2,7 @@
 // Strategy: cache-first for static app shell (HTML/CSS/JS/icons) so the UI
 // installs and opens instantly; ALWAYS network for /api/* so chart data
 // stays live and in sync with the web page (never served from cache).
-const CACHE_NAME = "swing-frvp-shell-v7";
+const CACHE_NAME = "swing-frvp-shell-v8";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -65,17 +65,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // App shell: cache-first, refresh cache in background from network.
+  // App shell: network-first (so new deploys show immediately), cache as offline fallback.
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const fetchPromise = fetch(req).then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-        }
-        return res;
-      }).catch(() => cached);
-      return cached || fetchPromise;
-    })
+    fetch(req, { cache: "no-cache" }).then((res) => {
+      if (res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+      }
+      return res;
+    }).catch(() => caches.match(req))
   );
 });
