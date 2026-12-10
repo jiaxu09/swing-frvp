@@ -542,6 +542,7 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
         swingSize: FRVP_DEFAULT_SWING_SIZE,
         rowSize: FRVP_DEFAULT_ROW_SIZE,
         valueAreaPct: FRVP_DEFAULT_VA_PCT,
+        lowerKlines: Array.isArray(tfObj['1h']) ? tfObj['1h'].filter((b) => b.time + 3600000 <= nowMs) : null,
       });
       const frvpSnap = frvpSnaps.find((s) => s.time === latestClosedBarTime) || frvpSnaps[frvpSnaps.length - 1];
       for (const b of [detectVaBreakout(latestClosed, frvpSnap, pctThreshold), detectVolumeVaBreakout(closedKlines, latestIdx, frvpSnap)]) {

@@ -190,6 +190,13 @@ function updateHeaderTitle() {
   document.getElementById("page-title").textContent = `${label} — 多周期摆动趋势线`;
 }
 
+function lowerKlinesFor(tf) {
+  if (tf === "4h") return state.klines1h || null;
+  if (tf === "1d") return state.klines["4h"] || null;
+  if (tf === "1w") return state.klines["1d"] || null;
+  return null;
+}
+
 async function loadKlines(symbolId) {
   const entries = await Promise.all(
     TIMEFRAMES.map(async (tf) => {
@@ -199,6 +206,18 @@ async function loadKlines(symbolId) {
     })
   );
   for (const [tf, data] of entries) state.klines[tf] = data;
+
+  // Lower-timeframe klines for TradingView-style intrabar volume distribution
+  // (4h FRVP uses 1h, 1d uses 4h, 1w uses 1d).
+  try {
+    const k1h = await fetchJsonWithFallback(
+      appwriteStorageUrl(`${symbolId}_1h`),
+      `../data/${encodeURIComponent(symbolId)}/klines_1h.json`
+    );
+    state.klines1h = Array.isArray(k1h) && k1h.length > 0 ? k1h : null;
+  } catch (_) {
+    state.klines1h = null;
+  }
 
   if (isFrvpEnabledSymbol(symbolId)) {
     // Always compute FRVP locally from klines. The precomputed frvp_*.json
@@ -210,6 +229,7 @@ async function loadKlines(symbolId) {
         swingSize: FRVP_SWING_SIZE,
         rowSize: FRVP_ROW_SIZE,
         valueAreaPct: FRVP_VA_PCT,
+        lowerKlines: lowerKlinesFor(tf),
       }),
     ]);
     for (const [tf, data] of frvpEntries) state.frvpHistory[tf] = data;
@@ -788,6 +808,7 @@ function recomputeAll(params) {
           swingSize: FRVP_SWING_SIZE,
           rowSize: FRVP_ROW_SIZE,
           valueAreaPct: FRVP_VA_PCT,
+          lowerKlines: lowerKlinesFor(tf),
         });
       }
     }

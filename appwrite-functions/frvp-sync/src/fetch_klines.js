@@ -108,6 +108,22 @@ async function fetchYahooChart(symbol, interval, range = '1y', includePrePost = 
   };
 }
 
+async function yahooTo1h(symbol, includePrePost) {
+  const { tsList, quote } = await fetchYahooChart(symbol, '1h', '6mo', includePrePost);
+  const out = [];
+  for (let i = 0; i < tsList.length; i++) {
+    const o = quote.open?.[i];
+    const h = quote.high?.[i];
+    const l = quote.low?.[i];
+    const c = quote.close?.[i];
+    const v = quote.volume?.[i];
+    if (o == null || h == null || l == null || c == null) continue;
+    const t = Math.floor((Number(tsList[i]) * 1000) / 3600000) * 3600000;
+    out.push({ time: t, open: Number(o), high: Number(h), low: Number(l), close: Number(c), volume: v != null ? Number(v) : 0, close_time: t + 3600000 - 1 });
+  }
+  return out.sort((a, b) => a.time - b.time);
+}
+
 async function yahooTo4h(symbol, includePrePost) {
   const { tsList, quote } = await fetchYahooChart(symbol, '1h', '1y', includePrePost);
   const buckets = new Map();
@@ -213,10 +229,12 @@ export async function fetchSymbolKlines(entry, { months = 12, only1h = false } =
 
   if (entry.source === 'yahoo') {
     if (only1h) return result;
-    const [k4h, k1dFull] = await Promise.all([
+    const [k4h, k1dFull, k1h] = await Promise.all([
       yahooTo4h(entry.symbol, Boolean(entry.includePrePost)),
       yahooTo1d(entry.symbol),
+      yahooTo1h(entry.symbol, Boolean(entry.includePrePost)).catch(() => []),
     ]);
+    if (k1h.length > 0) result['1h'] = k1h.filter((b) => b.time >= nowMs - 120 * MS_PER_DAY);
     result['4h'] = k4h.filter((b) => b.time >= startMs);
     result['1d'] = k1dFull.filter((b) => b.time >= startMs);
     result['1w'] = aggregateWeekly(k1dFull).slice(-TARGET_WEEKLY_BARS);

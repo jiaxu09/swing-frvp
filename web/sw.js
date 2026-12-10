@@ -2,7 +2,7 @@
 // Strategy: cache-first for static app shell (HTML/CSS/JS/icons) so the UI
 // installs and opens instantly; ALWAYS network for /api/* so chart data
 // stays live and in sync with the web page (never served from cache).
-const CACHE_NAME = "swing-frvp-shell-v6";
+const CACHE_NAME = "swing-frvp-shell-v7";
 const APP_SHELL = [
   "./",
   "./index.html",

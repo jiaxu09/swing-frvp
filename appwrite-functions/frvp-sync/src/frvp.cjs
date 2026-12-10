@@ -143,7 +143,34 @@ function detectPdTrailingSwing(klines, size = FRVP_DEFAULT_SWING_SIZE) {
   return summarizePdState(s);
 }
 
-function computeBarFRVPFromRange(klines, swing, endIdx, rowSize, valueAreaPct) {
+/**
+ * Bars used to distribute volume across price rows. When lower-timeframe
+ * klines are supplied (TradingView-style intrabar resolution), use them for
+ * the covered part of [startIdx..endIdx]; fall back to the base bars for
+ * any portion before the lower-TF history begins.
+ */
+function collectVolumeBars(klines, startIdx, endIdx, lower) {
+  if (!Array.isArray(lower) || lower.length === 0) return klines.slice(startIdx, endIdx + 1);
+  const startT = klines[startIdx].time;
+  const endBar = klines[endIdx];
+  const nextT = endIdx + 1 < klines.length
+    ? klines[endIdx + 1].time
+    : (endBar.close_time != null ? endBar.close_time + 1 : Infinity);
+  const lowFirst = lower[0].time;
+  const out = [];
+  for (let i = startIdx; i <= endIdx && klines[i].time < lowFirst; i++) out.push(klines[i]);
+  const from = Math.max(startT, lowFirst);
+  let lo = 0;
+  let hi = lower.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (lower[m].time < from) lo = m + 1; else hi = m;
+  }
+  for (let j = lo; j < lower.length && lower[j].time < nextT; j++) out.push(lower[j]);
+  return out;
+}
+
+function computeBarFRVPFromRange(klines, swing, endIdx, rowSize, valueAreaPct, lowerKlines) {
   const startIdx = Math.min(swing.lastTopIdx, swing.lastBottomIdx);
   const endBar = klines[endIdx];
   const startTime = klines[startIdx].time;
@@ -183,8 +210,8 @@ function computeBarFRVPFromRange(klines, swing, endIdx, rowSize, valueAreaPct) {
   const rows = new Float64Array(rowSize);
   let totalVolume = 0;
 
-  for (let i = startIdx; i <= endIdx; i++) {
-    const b = klines[i];
+  const volumeBars = collectVolumeBars(klines, startIdx, endIdx, lowerKlines);
+  for (const b of volumeBars) {
     const vol = b.volume || 0;
     if (vol <= 0) continue;
     totalVolume += vol;
@@ -257,7 +284,7 @@ function computeSwingFRVP(klines, options = {}) {
   const valueAreaPct = options.valueAreaPct != null ? options.valueAreaPct : FRVP_DEFAULT_VA_PCT;
 
   const swing = detectPdTrailingSwing(klines, swingSize);
-  return computeBarFRVPFromRange(klines, swing, n - 1, rowSize, valueAreaPct);
+  return computeBarFRVPFromRange(klines, swing, n - 1, rowSize, valueAreaPct, options.lowerKlines);
 }
 
 /**
@@ -277,7 +304,7 @@ function computeAllBarsFRVP(klines, options = {}) {
 
   for (let i = 0; i < n; i++) {
     stepPdTrailingState(s, klines, i, swingSize);
-    const snap = computeBarFRVPFromRange(klines, summarizePdState(s), i, rowSize, valueAreaPct);
+    const snap = computeBarFRVPFromRange(klines, summarizePdState(s), i, rowSize, valueAreaPct, options.lowerKlines);
     out[i] = {
       time: snap.time,
       close_time: snap.close_time,
