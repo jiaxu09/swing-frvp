@@ -21,9 +21,6 @@ echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Refreshing 1h klines (BTC/Binance) and sy
 /usr/bin/python3 "$ROOT_DIR/data/fetch_klines.py" --symbols BTC --outdir "$ROOT_DIR/data" --stdout \
   | "$NODE_BIN" "$ROOT_DIR/scripts/save_klines_to_mongo.js" --stdin
 
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Checking BTC liquidity trap alerts..."
-# Note: VA breakout / candle+FVG checks run on the main 4h/1d/1w update_data.sh cycle, not here.
-"$NODE_BIN" "$ROOT_DIR/scripts/check_trap_alerts.js" --symbols BTC --mode timer \
-  || echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARNING: trap alert check failed" >&2
+# Alerts are handled by Appwrite frvp-sync; this machine is a MongoDB data backup only.
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] 1h update complete."

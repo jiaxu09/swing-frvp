@@ -28,16 +28,6 @@ echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Updating macro economic calendar in Mongo
   | "$NODE_BIN" "$ROOT_DIR/scripts/save_calendar_to_mongo.js" \
   || echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARNING: calendar update skipped" >&2
 
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Checking liquidity trap alerts across all symbols (mode=${FRVP_ALERT_MODE:-timer})..."
-"$NODE_BIN" "$ROOT_DIR/scripts/check_trap_alerts.js" --mode "${FRVP_ALERT_MODE:-timer}" \
-  || echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARNING: trap alert check failed" >&2
-
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Checking 1D/1W candle direction + FVG alerts across all symbols (mode=${FRVP_ALERT_MODE:-timer})..."
-"$NODE_BIN" "$ROOT_DIR/scripts/check_candle_fvg_alerts.js" --mode "${FRVP_ALERT_MODE:-timer}" \
-  || echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARNING: candle+FVG alert check failed" >&2
-
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Checking BTC 4H big-candle Value-Area breakout alerts (mode=${FRVP_ALERT_MODE:-timer})..."
-"$NODE_BIN" "$ROOT_DIR/scripts/check_va_breakout_alerts.js" --mode "${FRVP_ALERT_MODE:-timer}" \
-  || echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARNING: VA breakout alert check failed" >&2
+# Alerts are handled by Appwrite frvp-sync; this machine is a MongoDB data backup only.
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Update complete."
