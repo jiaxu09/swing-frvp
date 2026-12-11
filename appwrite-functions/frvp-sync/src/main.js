@@ -178,7 +178,8 @@ export default async ({ req, res, log, error }) => {
       }],
     });
 
-    const hadError = Object.values(results).some((r) => r && typeof r === 'object' && r.error);
+    // Calendar is a non-critical external feed; its timeouts should not mark the sync as failed.
+    const hadError = Object.entries(results).some(([k, r]) => k !== 'calendar' && r && typeof r === 'object' && r.error);
     await pingHealthcheck(hadError ? '/fail' : '', emit);
     return res.json({ ok: true, mode: isFull ? 'full-4h' : '1h-only', results, logs });
   } catch (err) {
