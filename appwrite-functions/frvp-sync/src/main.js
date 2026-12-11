@@ -60,6 +60,17 @@ async function syncCalendar(tablesDB, log) {
   return rows.length;
 }
 
+async function pingHealthcheck(suffix, log) {
+  const url = process.env.HEALTHCHECK_URL;
+  if (!url) return;
+  try {
+    await fetch(url.replace(/\/$/, '') + suffix, { signal: AbortSignal.timeout(10000) });
+    log(`[healthcheck] ping${suffix || ' ok'}`);
+  } catch (e) {
+    log(`[healthcheck] ping failed: ${e.message}`);
+  }
+}
+
 export default async ({ req, res, log, error }) => {
   const endpoint = process.env.APPWRITE_FUNCTION_API_ENDPOINT || 'https://sgp.cloud.appwrite.io/v1';
   const projectId = process.env.APPWRITE_FUNCTION_PROJECT_ID || '6b1700d7003bdf45157b';
@@ -167,9 +178,12 @@ export default async ({ req, res, log, error }) => {
       }],
     });
 
+    const hadError = Object.values(results).some((r) => r && typeof r === 'object' && r.error);
+    await pingHealthcheck(hadError ? '/fail' : '', emit);
     return res.json({ ok: true, mode: isFull ? 'full-4h' : '1h-only', results, logs });
   } catch (err) {
     error(`[frvp-sync] Fatal error: ${err.stack || err.message}`);
+    await pingHealthcheck('/fail', emit);
     return res.json({ ok: false, error: err.message, logs }, 500);
   }
 };
