@@ -169,8 +169,8 @@ function formatDateInTz(ms, tzName) {
   return Date.UTC(Number(map.year), Number(map.month) - 1, Number(map.day));
 }
 
-async function yahooTo1d(symbol) {
-  const { meta, tsList, quote } = await fetchYahooChart(symbol, '1d', '10y', false);
+async function yahooTo1d(symbol, range = '10y') {
+  const { meta, tsList, quote } = await fetchYahooChart(symbol, '1d', range, false);
   const tzName = meta.exchangeTimezoneName || 'UTC';
   const byDay = new Map();
   for (let i = 0; i < tsList.length; i++) {
@@ -246,4 +246,14 @@ export async function fetchSymbolKlines(entry, { months = 12, only1h = false } =
   }
 
   throw new Error(`Unsupported source: ${entry.source}`);
+}
+
+
+// Recent daily + weekly bars (~90 days) for hourly FVG alert checks. Not uploaded to Storage.
+export async function fetchRecentDailyWeekly(entry) {
+  const nowMs = Date.now();
+  let d1 = [];
+  if (entry.source === 'binance') d1 = await fetchBinanceInterval(entry.symbol, '1d', nowMs - 95 * MS_PER_DAY, nowMs);
+  else if (entry.source === 'yahoo') d1 = await yahooTo1d(entry.symbol, '3mo');
+  return { '1d': d1, '1w': aggregateWeekly(d1) };
 }

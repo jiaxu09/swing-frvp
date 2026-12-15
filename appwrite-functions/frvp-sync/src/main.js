@@ -1,7 +1,7 @@
 import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
-import { fetchSymbolKlines } from './fetch_klines.js';
-import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts } from './alerts.js';
+import { fetchSymbolKlines, fetchRecentDailyWeekly } from './fetch_klines.js';
+import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts } from './alerts.js';
 
 const DB_ID = 'frvp';
 const BUCKET_ID = 'chart_data';
@@ -155,7 +155,6 @@ export default async ({ req, res, log, error }) => {
       }
       results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: false });
       results.fvg = await checkFvgAlerts(tablesDB, klineMap, emit);
-      try { results.fvgLive = await checkFvgLiveAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[fvg-live] ERROR ${e.message}`); results.fvgLive = { error: e.message }; }
       results.va = await checkVaBreakoutAlerts(tablesDB, klineMap, emit);
       try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[frvp-state] ERROR ${e.message}`); results.frvpState = { error: e.message }; }
       await tablesDB.upsertRows({
@@ -171,6 +170,20 @@ export default async ({ req, res, log, error }) => {
     } else {
       results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: true });
       try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit, { tfs: ['1h'] }); } catch (e) { emit(`[frvp-state] ERROR ${e.message}`); results.frvpState = { error: e.message }; }
+    }
+
+    // FVG live + retrace checks run every hour (1d/1w)
+    {
+      let fvgMap = klineMap;
+      if (!isFull) {
+        fvgMap = {};
+        for (const sym of symbols) {
+          try { fvgMap[sym.id] = await fetchRecentDailyWeekly(sym); }
+          catch (err) { emit(`[fvg] WARNING ${sym.id} daily fetch failed: ${err.message}`); }
+        }
+      }
+      try { results.fvgLive = await checkFvgLiveAlerts(tablesDB, fvgMap, emit); } catch (e) { emit(`[fvg-live] ERROR ${e.message}`); results.fvgLive = { error: e.message }; }
+      try { results.fvgTap = await checkFvgRetraceAlerts(tablesDB, fvgMap, emit); } catch (e) { emit(`[fvg-tap] ERROR ${e.message}`); results.fvgTap = { error: e.message }; }
     }
 
     await tablesDB.upsertRows({

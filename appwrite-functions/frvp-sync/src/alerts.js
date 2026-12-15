@@ -760,3 +760,65 @@ export async function checkFvgLiveAlerts(tablesDB, klineMap, log, { tfs = ['1d',
   log(sent ? `[fvg-live] Sent ${sent} live FVG message(s).` : '[fvg-live] No live FVG changes.');
   return { sent };
 }
+
+
+/* ---------------- 6. FVG Retrace (price returns into an unfilled FVG) ---------------- */
+
+export async function checkFvgRetraceAlerts(tablesDB, klineMap, log, { tfs = ['1d', '1w'], lookback = 60 } = {}) {
+  const nowMs = Date.now();
+  const stateMap = await loadStateMap(tablesDB, 'fvgtap:');
+  const msgs = [];
+  for (const [symbolId, tfObj] of Object.entries(klineMap)) {
+    for (const tf of tfs) {
+      const raw = tfObj[tf];
+      if (!Array.isArray(raw) || raw.length < 4) continue;
+      const closed = getClosedKlines(raw, tf, nowMs);
+      const curIsClosed = raw.length === closed.length;
+      const cur = curIsClosed ? closed[closed.length - 1] : raw[raw.length - 1];
+      const scanEnd = curIsClosed ? closed.length - 1 : closed.length;
+      const stateKey = `fvgtap:${symbolId}:${tf}`;
+      let tapped = []; try { tapped = JSON.parse(stateMap.get(stateKey) || '[]'); } catch (_) {}
+      const newly = [];
+      for (let i = Math.max(2, scanEnd - lookback); i < scanEnd; i++) {
+        const fvg = detectFvgAt(closed, i);
+        if (!fvg) continue;
+        const bull = fvg.type === 'BULLISH_FVG';
+        let filled = false;
+        for (let j = i + 1; j < scanEnd && !filled; j++) {
+          filled = bull ? closed[j].low <= fvg.gapLow : closed[j].high >= fvg.gapHigh;
+        }
+        if (filled) continue;
+        // previous bars must not have entered the gap already (first retrace only)
+        let enteredBefore = false;
+        for (let j = i + 1; j < scanEnd && !enteredBefore; j++) {
+          enteredBefore = bull ? closed[j].low <= fvg.gapHigh : closed[j].high >= fvg.gapLow;
+        }
+        if (enteredBefore) continue;
+        const entered = bull ? cur.low <= fvg.gapHigh : cur.high >= fvg.gapLow;
+        if (!entered) continue;
+        const id = `${closed[i].time}:${fvg.type}`;
+        if (tapped.includes(id)) continue;
+        const fullyFilled = bull ? cur.low <= fvg.gapLow : cur.high >= fvg.gapHigh;
+        newly.push(id);
+        msgs.push({ symbolId, stateKey,
+          subject: `🎯 ${symbolId}｜${tf} 回踩${bull ? '看涨' : '看跌'} FVG ${formatPrice(fvg.gapLow)}–${formatPrice(fvg.gapHigh)}${fullyFilled ? '（已穿透回补）' : ''}`,
+          text: `现价 ${formatPrice(cur.close)}  本根 H ${formatPrice(cur.high)}  L ${formatPrice(cur.low)}\n` +
+            `缺口确认K线开盘 ${formatNzt(closed[i].time)}\n` +
+            (bull ? '看涨FVG：关注缺口内支撑/做多机会' : '看跌FVG：关注缺口内阻力/做空机会') +
+            (fullyFilled ? '\n⚠️ 价格已穿过整个缺口，FVG 失效' : '') });
+      }
+      if (newly.length) msgs[msgs.length - 1].newState = JSON.stringify([...tapped, ...newly].slice(-50));
+    }
+  }
+  const updates = [];
+  let sent = 0;
+  for (const m of msgs) {
+    const d = await sendTelegram({ subject: m.subject, text: m.text });
+    if (!d.ok) { log(`[fvg-tap] Telegram failed ${m.symbolId}: ${d.status}`); continue; }
+    sent++;
+    if (m.newState) updates.push([m.stateKey, m.newState]);
+  }
+  await upsertStateRows(tablesDB, updates, nowMs);
+  log(sent ? `[fvg-tap] Sent ${sent} FVG retrace message(s).` : '[fvg-tap] No FVG retraces.');
+  return { sent };
+}
