@@ -827,7 +827,7 @@ export async function checkFvgRetraceAlerts(tablesDB, klineMap, log, { tfs = ['1
 // ---- 4h VAH/VAL true-breakout pending-order alert (backtested on BTC 4h, 2023-12..2026-12) ----
 // Rule: prev 4h close inside VA, current 4h close outside VA (levels from PREVIOUS bar's FRVP).
 // Pending stop entry at level*(1±2%), SL = level, TP = 2R. Order valid 12 bars (48h).
-const VA_TRUE_SYMBOLS = ['BTC'];
+const VA_TRUE_SYMBOLS = ['BTC', 'SILVER', 'SOXL', 'MU'];
 const VA_TRUE_PCTS = [2, 2.5];
 const VA_TRUE_RR = 2;
 export async function checkVaTrueBreakoutAlerts(tablesDB, klineMap, log) {
