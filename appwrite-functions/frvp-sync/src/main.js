@@ -1,10 +1,42 @@
 import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
+import { createRequire } from 'module';
 import { fetchSymbolKlines, fetchRecentDailyWeekly } from './fetch_klines.js';
 import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts } from './alerts.js';
 
 const DB_ID = 'frvp';
 const BUCKET_ID = 'chart_data';
+const require = createRequire(import.meta.url);
+const { computeAllBarsFRVP } = require('./frvp.cjs');
+
+const r6 = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 1e6) / 1e6);
+
+// Per-bar FRVP snapshots for backtesting -> Storage file frvp_{symbol}_{tf}.json
+async function uploadFrvpSnapshots(storage, symId, tf, bars) {
+  const now = Date.now();
+  const snaps = computeAllBarsFRVP(bars).map((s) => ({
+    time: s.time,
+    close_time: s.close_time,
+    closed: s.close_time != null ? s.close_time < now : false,
+    startTime: s.startTime,
+    bars: s.bars,
+    top: r6(s.top), bottom: r6(s.bottom),
+    highStrength: s.highStrength, lowStrength: s.lowStrength,
+    vah: r6(s.vah), poc: r6(s.poc), val: r6(s.val),
+  }));
+  const fileId = `frvp_${symId}_${tf}`;
+  try {
+    await storage.deleteFile({ bucketId: BUCKET_ID, fileId });
+  } catch (err) {
+    if (err?.code !== 404) throw err;
+  }
+  await storage.createFile({
+    bucketId: BUCKET_ID,
+    fileId,
+    file: InputFile.fromBuffer(Buffer.from(JSON.stringify(snaps), 'utf8'), `${fileId}.json`),
+  });
+  return snaps.length;
+}
 const WSCN_CALENDAR_URL = 'https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas';
 
 function rowData(row) {
@@ -184,6 +216,20 @@ export default async ({ req, res, log, error }) => {
       }
       try { results.fvgLive = await checkFvgLiveAlerts(tablesDB, fvgMap, emit); } catch (e) { emit(`[fvg-live] ERROR ${e.message}`); results.fvgLive = { error: e.message }; }
       try { results.fvgTap = await checkFvgRetraceAlerts(tablesDB, fvgMap, emit); } catch (e) { emit(`[fvg-tap] ERROR ${e.message}`); results.fvgTap = { error: e.message }; }
+    }
+
+    // FRVP snapshots run AFTER all alerts so they never delay alert delivery.
+    // Failures here are logged only and do not fail the sync / healthcheck.
+    {
+      let count = 0;
+      for (const [symId, tfData] of Object.entries(klineMap)) {
+        for (const [tf, bars] of Object.entries(tfData || {})) {
+          if (!Array.isArray(bars) || bars.length === 0) continue;
+          try { count += await uploadFrvpSnapshots(storage, symId, tf, bars); }
+          catch (e) { emit(`[frvp-snap] WARNING ${symId}_${tf}: ${e.message}`); }
+        }
+      }
+      emit(`[frvp-snap] Uploaded ${count} snapshot rows`);
     }
 
     await tablesDB.upsertRows({
