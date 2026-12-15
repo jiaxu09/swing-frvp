@@ -94,7 +94,7 @@ export default async ({ req, res, error }) => {
       const exec = await functions.createExecution({
         functionId: 'frvp-sync',
         async: true,
-        xpath: '/?full=1',
+        xpath: '/', // frvp-sync decides full-4h vs 1h-only via last_full_4h_bucket
         method: ExecutionMethod.POST,
       });
       return jsonRes(res, req, 202, { ok: true, executionId: exec.$id, status: exec.status });
