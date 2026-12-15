@@ -823,3 +823,50 @@ export async function checkFvgRetraceAlerts(tablesDB, klineMap, log, { tfs = ['1
   log(sent ? `[fvg-tap] Sent ${sent} FVG retrace message(s).` : '[fvg-tap] No FVG retraces.');
   return { sent };
 }
+
+// ---- 4h VAH/VAL true-breakout pending-order alert (backtested on BTC 4h, 2023-12..2026-12) ----
+// Rule: prev 4h close inside VA, current 4h close outside VA (levels from PREVIOUS bar's FRVP).
+// Pending stop entry at level*(1±2%), SL = level, TP = 2R. Order valid 12 bars (48h).
+const VA_TRUE_SYMBOLS = ['BTC'];
+const VA_TRUE_PCTS = [2, 2.5];
+const VA_TRUE_RR = 2;
+export async function checkVaTrueBreakoutAlerts(tablesDB, klineMap, log) {
+  const nowMs = Date.now();
+  let sent = 0;
+  for (const symbolId of VA_TRUE_SYMBOLS) {
+    const raw = klineMap[symbolId]?.['4h'];
+    if (!Array.isArray(raw)) continue;
+    const k = getClosedKlines(raw, '4h', nowMs);
+    if (k.length < 62) continue;
+    const s = computeAllBarsFRVP(k, { swingSize: FRVP_DEFAULT_SWING_SIZE, rowSize: FRVP_DEFAULT_ROW_SIZE, valueAreaPct: FRVP_DEFAULT_VA_PCT });
+    const i = k.length - 1, L = s[i - 1];
+    if (!L || L.vah == null || L.val == null || L.vah <= L.val) continue;
+    const pc = k[i - 1].close, c = k[i].close;
+    if (!(pc <= L.vah && pc >= L.val)) continue;
+    const dir = c > L.vah ? 1 : c < L.val ? -1 : 0;
+    if (!dir) continue;
+    const key = `vatrue:${symbolId}:4h:${dir > 0 ? 'UP' : 'DN'}:${k[i].time}`;
+    if (await hasAlertSent(tablesDB, key)) continue;
+    const lvl = dir > 0 ? L.vah : L.val;
+    const side = dir > 0 ? '做多' : '做空';
+    const lines = [
+      `【4h】收盘 ${formatPrice(c)} @ ${formatNzt(k[i].time)}`,
+      `${dir > 0 ? '🟢 上破 VAH' : '🔴 跌破 VAL'} ${formatPrice(lvl)}（POC ${formatPrice(L.poc)}）`,
+      '',
+      `挂单方向：${side}（触价入场 / stop order）`,
+    ];
+    for (const p of VA_TRUE_PCTS) {
+      const ent = lvl * (1 + dir * p / 100), risk = Math.abs(ent - lvl), tp = ent + dir * VA_TRUE_RR * risk;
+      lines.push(`• ${p}%：入场 ${formatPrice(ent)} | 止损 ${formatPrice(lvl)} | 止盈 ${formatPrice(tp)}（2R）`);
+    }
+    lines.push('', `挂单有效期至 ${formatNzt(k[i].time + 4 * 3600e3 + 48 * 3600e3)}（12 根 4h）`);
+    lines.push('若入场前 4h 收盘回到 VA 内，视为假突破，撤单。');
+    const delivery = await sendTelegram({ subject: `🎯 ${symbolId}｜4h VA 真突破挂单（${side}）`, text: lines.join('\n') });
+    if (!delivery.ok) { log(`[va-true] Telegram failed ${symbolId}: ${delivery.status} ${delivery.error || ''}`); continue; }
+    await recordAlerts(tablesDB, [{ alert_key: key, kind: 'VA_TRUE', symbol: symbolId, tf: '4h', type: dir > 0 ? 'UP' : 'DN', label: `4h VA 真突破挂单 ${side}`, detail: lines[1], sentAt: nowMs }]);
+    sent++;
+    log(`[va-true] Sent ${key}`);
+  }
+  if (!sent) log('[va-true] No new 4h VA breakout setups.');
+  return { sent };
+}
