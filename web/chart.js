@@ -149,6 +149,34 @@ function nzCrosshairTimeFormatter(lwTimeSeconds) {
   return NZ_CROSSHAIR_FORMATTER.format(new Date(lwTimeSeconds * 1000)) + " NZT";
 }
 
+
+// ---- boot cache (show last data instantly, refresh in background) ----
+const BOOT_CACHE_PREFIX = "frvpc1:";
+function bootCacheGet(key) {
+  try { const v = localStorage.getItem(BOOT_CACHE_PREFIX + key); return v ? JSON.parse(v) : null; } catch (_) { return null; }
+}
+function bootCacheSet(key, val) {
+  try { localStorage.setItem(BOOT_CACHE_PREFIX + key, JSON.stringify(val)); }
+  catch (_) {
+    // quota exceeded: drop other cached symbols and retry once
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(BOOT_CACHE_PREFIX + "klines:")) localStorage.removeItem(k);
+      }
+      localStorage.setItem(BOOT_CACHE_PREFIX + key, JSON.stringify(val));
+    } catch (_) { /* give up silently */ }
+  }
+}
+const KLINE_STEP_MS = { "1h": 3600000, "4h": 14400000, "1d": 86400000, "1w": 604800000 };
+// Storage files omit close_time to save bandwidth; rebuild it client-side.
+function restoreCloseTime(bars, tf) {
+  if (!Array.isArray(bars)) return bars;
+  const step = KLINE_STEP_MS[tf];
+  for (const b of bars) if (b.close_time == null && step) b.close_time = b.time + step - 1;
+  return bars;
+}
+
 async function fetchJsonWithFallback(primaryUrl, fallbackUrl) {
   try {
     const res = await fetch(primaryUrl, { cache: "no-store" });
@@ -167,7 +195,11 @@ async function fetchJsonWithFallback(primaryUrl, fallbackUrl) {
 }
 
 async function loadSymbols() {
-  state.symbols = await fetchJsonWithFallback(SYMBOLS_URL, STATIC_SYMBOLS_URL);
+  const cachedSymbols = bootCacheGet("symbols");
+  const freshSymbols = fetchJsonWithFallback(SYMBOLS_URL, STATIC_SYMBOLS_URL)
+    .then((d) => { bootCacheSet("symbols", d); return d; });
+  if (cachedSymbols) freshSymbols.catch(() => {});
+  state.symbols = cachedSymbols || await freshSymbols;
 
   const select = document.getElementById("select-symbol");
   select.innerHTML = "";
@@ -199,31 +231,29 @@ function lowerKlinesFor(tf) {
   return null;
 }
 
-async function loadKlines(symbolId) {
-  // 1h fetched in parallel with 4h/1d/1w instead of afterwards
-  const k1hPromise = fetchJsonWithFallback(
-    appwriteStorageUrl(`${symbolId}_1h`),
-    `../data/${encodeURIComponent(symbolId)}/klines_1h.json`
-  ).catch(() => null);
-  const entries = await Promise.all(
-    TIMEFRAMES.map(async (tf) => {
-      const storageUrl = appwriteStorageUrl(`${symbolId}_${tf}`);
-      const staticPath = `../data/${encodeURIComponent(symbolId)}/klines_${encodeURIComponent(tf)}.json`;
-      return [tf, await fetchJsonWithFallback(storageUrl, staticPath)];
-    })
-  );
-  for (const [tf, data] of entries) state.klines[tf] = data;
-
-  // Lower-timeframe klines for TradingView-style intrabar volume distribution
-  // (4h FRVP uses 1h, 1d uses 4h, 1w uses 1d).
-  try {
-    const k1h = await k1hPromise;
-    state.klines1h = Array.isArray(k1h) && k1h.length > 0 ? k1h : null;
-    state.klines["1h"] = state.klines1h;
-  } catch (_) {
-    state.klines1h = null;
-    state.klines["1h"] = null;
+async function loadKlines(symbolId, { useCache = false } = {}) {
+  const cached = useCache ? bootCacheGet("klines:" + symbolId) : null;
+  let fetched;
+  if (cached && cached["4h"] && cached["1d"] && cached["1w"]) {
+    fetched = cached;
+    state.usedBootCache = true;
+  } else {
+    const tfs = [...TIMEFRAMES, "1h"];
+    const results = await Promise.all(tfs.map((tf) => {
+      const p = fetchJsonWithFallback(
+        appwriteStorageUrl(`${symbolId}_${tf}`),
+        `../data/${encodeURIComponent(symbolId)}/klines_${encodeURIComponent(tf)}.json`
+      );
+      return tf === "1h" ? p.catch(() => null) : p;
+    }));
+    fetched = {};
+    tfs.forEach((tf, i) => { fetched[tf] = results[i]; });
+    bootCacheSet("klines:" + symbolId, fetched);
   }
+  for (const tf of TIMEFRAMES) state.klines[tf] = restoreCloseTime(fetched[tf], tf);
+  const k1h = restoreCloseTime(fetched["1h"], "1h");
+  state.klines1h = Array.isArray(k1h) && k1h.length > 0 ? k1h : null;
+  state.klines["1h"] = state.klines1h;
 
   if (isFrvpEnabledSymbol(symbolId)) {
     // Always compute FRVP locally from klines. The precomputed frvp_*.json
@@ -1631,21 +1661,41 @@ async function main() {
   const [, ver] = await Promise.all([loadSymbols(), loadDataVersion()]);
   state.dataVersion = ver;
   status.textContent = `加载 ${state.symbolId} 数据…`;
-  await Promise.all([loadKlines(state.symbolId), loadCalendarEvents(), loadExchangeBalances(state.symbolId), loadEtfFlows(state.symbolId), loadCryptoNews()]);
+  // non-chart data loads in the background; chart renders first
+  const sideDataPromise = Promise.all([loadCalendarEvents(), loadExchangeBalances(state.symbolId), loadEtfFlows(state.symbolId), loadCryptoNews()]).catch((e) => console.warn("side data:", e.message));
+  await loadKlines(state.symbolId, { useCache: true });
   state.lastSig = klinesSignature();
 
   state.displayTf = document.getElementById("select-display-tf").value;
 
   initChart();
   renderLegend();
-  renderEventsBar();
   wireControls();
 
   status.textContent = "首次计算中…";
   await fullRecomputeAndRender(true);
-  renderExchangeBalances();
-  renderEtfFlows();
   await ensure1hTrapsIfEnabled();
+  status.textContent = "";
+
+  sideDataPromise.then(() => {
+    renderEventsBar();
+    renderExchangeBalances();
+    renderEtfFlows();
+  });
+
+  if (state.usedBootCache) {
+    // shown from cache; fetch fresh klines in the background and re-render
+    state.usedBootCache = false;
+    (async () => {
+      const activeId = state.symbolId;
+      try {
+        await loadKlines(activeId);
+        if (state.symbolId !== activeId) return;
+        state.lastSig = klinesSignature();
+        await fullRecomputeAndRender(false);
+      } catch (e) { console.warn("background refresh failed:", e.message); }
+    })();
+  }
 
   await loadLivePrice(state.symbolId);
   renderLivePriceLine();

@@ -18,7 +18,11 @@ async function uploadChartJson(storage, fileId, data) {
   } catch (err) {
     if (err?.code !== 404) throw err;
   }
-  const buf = Buffer.from(JSON.stringify(data), 'utf8');
+  // slim payload: drop close_time (client rebuilds it), round volume
+  const slim = Array.isArray(data)
+    ? data.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: Math.round(Number(b.volume) * 1000) / 1000 }))
+    : data;
+  const buf = Buffer.from(JSON.stringify(slim), 'utf8');
   await storage.createFile({
     bucketId: BUCKET_ID,
     fileId,
