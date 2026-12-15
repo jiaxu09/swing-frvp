@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { Query } from 'node-appwrite';
 import { detectLiquidityTraps } from './liquidity_traps.js';
@@ -70,10 +71,21 @@ async function sendTelegram({ subject, text }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, text: chunk, disable_web_page_preview: true }),
     });
-    if (!res.ok) {
+    if (res.status === 429) {
+      const j = await res.json().catch(() => ({}));
+      const wait = ((j.parameters && j.parameters.retry_after) || 3) * 1000;
+      await new Promise((r) => setTimeout(r, wait));
+      const again = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text: chunk, disable_web_page_preview: true }),
+      });
+      if (!again.ok) return { ok: false, status: again.status, error: (await again.text().catch(() => '')).slice(0, 500) };
+    } else if (!res.ok) {
       const err = await res.text().catch(() => '');
       return { ok: false, status: res.status, error: err.slice(0, 500) };
     }
+    // Telegram: ~1 msg/sec per chat
+    await new Promise((r) => setTimeout(r, 1100));
   }
   return { ok: true, status: 200 };
 }
@@ -121,7 +133,7 @@ async function hasAlertSent(tablesDB, alertKey) {
 async function recordAlerts(tablesDB, records) {
   if (!records.length) return;
   const rows = records.map((r) => ({
-    $id: 'al_' + Buffer.from(r.alert_key).toString('base64url').slice(0, 33),
+    $id: 'al_' + createHash('sha1').update(r.alert_key).digest('hex').slice(0, 33),
     alert_key: r.alert_key,
     kind: r.kind,
     symbol: r.symbol,
