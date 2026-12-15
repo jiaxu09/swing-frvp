@@ -286,3 +286,19 @@ if __name__ == "__main__":
     print("=== 20,000-bar Random Walk Sanity Check (10 bps/side) ===")
     print(" Momentum side:", m_mom, "REJECTED?" , m_mom["t_stat"] <= 3.0)
     print(" Reversion side:", m_rev, "REJECTED?", m_rev["t_stat"] <= 3.0)
+
+
+def check_causal(fn, klines_is):
+    """Verify signal at bar i does NOT change when future bars are truncated (zero lookahead)."""
+    cut_short = len(klines_is) - 100
+    s_full = np.asarray(fn(klines_is), dtype=float)
+    s_short = np.asarray(fn(klines_is[:cut_short]), dtype=float)
+    if len(s_full) != len(klines_is) or len(s_short) != cut_short:
+        raise ValueError("Signal length mismatch")
+    if not np.all(np.isfinite(s_full)):
+        raise ValueError("Non-finite values in signal")
+    if np.max(np.abs(s_full)) > 1.0001:
+        raise ValueError("Signal magnitude exceeds [-1, 1]")
+    if not np.allclose(s_full[:cut_short], s_short, atol=1e-9):
+        raise ValueError("LOOKAHEAD DETECTED: signal changed when future bars were removed")
+

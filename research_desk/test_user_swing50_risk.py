@@ -8,7 +8,7 @@ import math
 import numpy as np
 from backtester import fetch_binance_klines, evaluate_hypothesis
 from db_store import backfill_from_trials_csv
-from nightly_research import check_causal
+from backtester import check_causal
 from test_user_swing_strategy import causal_pd_levels
 
 
