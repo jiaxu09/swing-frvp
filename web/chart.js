@@ -56,12 +56,14 @@ function isFrvpEnabledSymbol(symbolId) {
 const FRVP_SWING_SIZE = 50;
 const FRVP_ROW_SIZE = 100;
 const FRVP_VA_PCT = 70;
+const FRVP_TIMEFRAMES = ["1h", "4h", "1d", "1w"];
 const FRVP_COLORS = {
+  "1h": "#22c55e",
   "4h": "#f59e0b",
   "1d": "#38bdf8",
   "1w": "#c084fc",
 };
-const TF_DISPLAY_LABEL = { "4h": "4h", "1d": "1d", "1w": "1W" };
+const TF_DISPLAY_LABEL = { "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1W" };
 
 const FIXED_SWING_LEN = { "4h": 10, "1d": 50, "1w": 12 };
 const TF_STEP_MS = {
@@ -198,6 +200,11 @@ function lowerKlinesFor(tf) {
 }
 
 async function loadKlines(symbolId) {
+  // 1h fetched in parallel with 4h/1d/1w instead of afterwards
+  const k1hPromise = fetchJsonWithFallback(
+    appwriteStorageUrl(`${symbolId}_1h`),
+    `../data/${encodeURIComponent(symbolId)}/klines_1h.json`
+  ).catch(() => null);
   const entries = await Promise.all(
     TIMEFRAMES.map(async (tf) => {
       const storageUrl = appwriteStorageUrl(`${symbolId}_${tf}`);
@@ -210,20 +217,19 @@ async function loadKlines(symbolId) {
   // Lower-timeframe klines for TradingView-style intrabar volume distribution
   // (4h FRVP uses 1h, 1d uses 4h, 1w uses 1d).
   try {
-    const k1h = await fetchJsonWithFallback(
-      appwriteStorageUrl(`${symbolId}_1h`),
-      `../data/${encodeURIComponent(symbolId)}/klines_1h.json`
-    );
+    const k1h = await k1hPromise;
     state.klines1h = Array.isArray(k1h) && k1h.length > 0 ? k1h : null;
+    state.klines["1h"] = state.klines1h;
   } catch (_) {
     state.klines1h = null;
+    state.klines["1h"] = null;
   }
 
   if (isFrvpEnabledSymbol(symbolId)) {
     // Always compute FRVP locally from klines. The precomputed frvp_*.json
     // snapshot files are not kept up to date by the auto-update workflow and
     // were serving stale history (stuck days behind), so stop reading them.
-    const frvpEntries = TIMEFRAMES.map((tf) => [
+    const frvpEntries = FRVP_TIMEFRAMES.filter((tf) => state.klines[tf]).map((tf) => [
       tf,
       computeAllBarsFRVP(state.klines[tf], {
         swingSize: FRVP_SWING_SIZE,
@@ -252,7 +258,10 @@ async function loadAndDetect1hTraps() {
   try {
     const storageUrl = appwriteStorageUrl(`${state.symbolId}_1h`);
     const staticPath = `../data/${encodeURIComponent(state.symbolId)}/klines_1h.json`;
-    const klines1h = await fetchJsonWithFallback(storageUrl, staticPath);
+    // reuse 1h klines already loaded by loadKlines (avoid a second ~370KB download)
+    const klines1h = (Array.isArray(state.klines1h) && state.klines1h.length > 0)
+      ? state.klines1h
+      : await fetchJsonWithFallback(storageUrl, staticPath);
     if (!Array.isArray(klines1h) || klines1h.length === 0) {
       state.traps1h = [];
       state.klines1h = null;
@@ -789,7 +798,8 @@ function recomputeAll(params) {
   }
 
   if (isFrvpEnabledSymbol(state.symbolId)) {
-    for (const tf of TIMEFRAMES) {
+    for (const tf of FRVP_TIMEFRAMES) {
+      if (!state.klines[tf]) { state.frvp[tf] = null; continue; }
       const hist = state.frvpHistory[tf];
       if (hist && hist.length > 0) {
         if (!state.replay.active) {
@@ -998,9 +1008,10 @@ function renderFRVP() {
   const showHL = document.getElementById("toggle-frvp-hl").checked;
   const cards = [];
 
-  for (const tf of TIMEFRAMES) {
+  for (const tf of FRVP_TIMEFRAMES) {
     const frvp = state.frvp[tf];
-    const enabled = document.getElementById(`toggle-${tf}-frvp`).checked;
+    const toggleEl = document.getElementById(`toggle-${tf}-frvp`);
+    const enabled = toggleEl ? toggleEl.checked : true;
     const color = FRVP_COLORS[tf];
     const tfLabel = TF_DISPLAY_LABEL[tf];
 
@@ -1066,7 +1077,7 @@ function renderLegend() {
     }
   }
   if (isFrvpEnabledSymbol(state.symbolId)) {
-    for (const tf of TIMEFRAMES) {
+    for (const tf of FRVP_TIMEFRAMES) {
       items.push(`<span><span class="swatch" style="background:${FRVP_COLORS[tf]}"></span>${TF_DISPLAY_LABEL[tf]} FRVP (POC实/VA虚)</span>`);
     }
   }
@@ -1519,6 +1530,8 @@ function wireControls() {
       renderPivotMarkers();
     });
   }
+  const toggle1hFrvp = document.getElementById("toggle-1h-frvp");
+  if (toggle1hFrvp) toggle1hFrvp.addEventListener("change", renderFRVP);
   document.getElementById("toggle-frvp-hl").addEventListener("change", renderFRVP);
 
   const layersBtn = document.getElementById("btn-toggle-layers");
@@ -1615,10 +1628,9 @@ function wireControls() {
 async function main() {
   const status = document.getElementById("apply-status");
   status.textContent = "加载标的配置…";
-  await loadSymbols();
-
+  const [, ver] = await Promise.all([loadSymbols(), loadDataVersion()]);
+  state.dataVersion = ver;
   status.textContent = `加载 ${state.symbolId} 数据…`;
-  state.dataVersion = await loadDataVersion();
   await Promise.all([loadKlines(state.symbolId), loadCalendarEvents(), loadExchangeBalances(state.symbolId), loadEtfFlows(state.symbolId), loadCryptoNews()]);
   state.lastSig = klinesSignature();
 

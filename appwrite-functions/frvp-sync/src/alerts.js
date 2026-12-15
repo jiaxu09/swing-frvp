@@ -590,3 +590,106 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
   log(`[va-check] Sent Telegram message with ${pendingAlerts.length} alert(s).`);
   return { sent: pendingAlerts.length };
 }
+
+/* ---------------- 4. FRVP Swing / Zone State Alerts ---------------- */
+
+const { computeSwingFRVP: _computeSwingFRVP } = require('./frvp.cjs');
+const FRVP_LOWER_TF = { '1h': null, '4h': '1h', '1d': '4h', '1w': '1d' };
+const ZONE_LABEL = { ABOVE: '价格 > VAH', INSIDE: '价格在 VA 内', BELOW: '价格 < VAL' };
+const ZONE_EMOJI = { ABOVE: '🟢', INSIDE: '🟡', BELOW: '🔴' };
+
+function frvpZone(close, f) {
+  if (close > f.vah) return 'ABOVE';
+  if (close < f.val) return 'BELOW';
+  return 'INSIDE';
+}
+
+function zoneTransitionText(from, to) {
+  if (from === 'INSIDE' && to === 'ABOVE') return '上破 VAH';
+  if (from === 'INSIDE' && to === 'BELOW') return '跌破 VAL';
+  if (from === 'ABOVE' && to === 'INSIDE') return '跌回 VA';
+  if (from === 'BELOW' && to === 'INSIDE') return '涨回 VA';
+  if (from === 'BELOW' && to === 'ABOVE') return '从 VAL 下方直接站上 VAH';
+  if (from === 'ABOVE' && to === 'BELOW') return '从 VAH 上方直接跌破 VAL';
+  return `${from}→${to}`;
+}
+
+const r2 = (v) => Math.round(Number(v) * 100) / 100;
+
+export async function checkFrvpStateAlerts(tablesDB, klineMap, log, { tfs = ['1h', '4h', '1d', '1w'] } = {}) {
+  const nowMs = Date.now();
+  const stateMap = await loadStateMap(tablesDB, 'frvp_state:');
+  const bySymbol = new Map();
+  const stateUpdates = [];
+  const records = [];
+
+  for (const [symbolId, tfObj] of Object.entries(klineMap)) {
+    for (const tf of tfs) {
+      const raw = tfObj[tf];
+      if (!Array.isArray(raw) || raw.length < 60) continue;
+      const closed = getClosedKlines(raw, tf, nowMs);
+      if (closed.length < 60) continue;
+      const lowerTf = FRVP_LOWER_TF[tf];
+      const lower = lowerTf && Array.isArray(tfObj[lowerTf])
+        ? getClosedKlines(tfObj[lowerTf], lowerTf, nowMs) : null;
+      let f;
+      try {
+        f = _computeSwingFRVP(closed, {
+          swingSize: FRVP_DEFAULT_SWING_SIZE, rowSize: FRVP_DEFAULT_ROW_SIZE,
+          valueAreaPct: FRVP_DEFAULT_VA_PCT, lowerKlines: lower,
+        });
+      } catch (e) { log(`[frvp-state] ${symbolId} ${tf} compute failed: ${e.message}`); continue; }
+      if (!f || f.vah == null || f.val == null) continue;
+
+      const last = closed[closed.length - 1];
+      const cur = { h: r2(f.top), l: r2(f.bottom), z: frvpZone(last.close, f), t: last.time };
+      const stateKey = `frvp_state:${symbolId}:${tf}`;
+      const prevRaw = stateMap.get(stateKey);
+      stateUpdates.push([stateKey, JSON.stringify(cur)]);
+      if (prevRaw == null) { log(`[frvp-state] Seeded ${stateKey}`); continue; }
+      let prev; try { prev = JSON.parse(prevRaw); } catch (_) { continue; }
+      if (prev.t != null && cur.t <= prev.t) continue; // no new closed bar
+
+      const events = [];
+      if (prev.h !== cur.h) events.push({ type: 'SWING_HIGH', short: `${tf} 新 Swing High`, detail: `Swing High ${formatPrice(prev.h)} → ${formatPrice(cur.h)}` });
+      if (prev.l !== cur.l) events.push({ type: 'SWING_LOW', short: `${tf} 新 Swing Low`, detail: `Swing Low ${formatPrice(prev.l)} → ${formatPrice(cur.l)}` });
+      if (prev.z !== cur.z) events.push({ type: `ZONE_${cur.z}`, short: `${tf} ${zoneTransitionText(prev.z, cur.z)}`, detail: `${ZONE_EMOJI[cur.z]} ${ZONE_LABEL[prev.z]} → ${ZONE_LABEL[cur.z]}` });
+      if (!events.length) continue;
+
+      if (!bySymbol.has(symbolId)) bySymbol.set(symbolId, []);
+      bySymbol.get(symbolId).push({ tf, f, last, events });
+      for (const ev of events) {
+        records.push({
+          alert_key: `frvp:${symbolId}:${tf}:${ev.type}:${cur.t}`, kind: 'FRVP_STATE', symbol: symbolId, tf,
+          type: ev.type, label: ev.short, detail: ev.detail, sentAt: nowMs,
+        });
+      }
+    }
+  }
+
+  let sent = 0;
+  for (const [symbolId, items] of bySymbol) {
+    const subject = `🔔 ${symbolId}｜` + items.flatMap((it) => it.events.map((e) => e.short)).join(' · ');
+    const lines = [];
+    for (const it of items) {
+      lines.push(`【${it.tf}】收盘 ${formatPrice(it.last.close)} @ ${formatNzt(it.last.time)}`);
+      for (const e of it.events) lines.push(`• ${e.detail}`);
+      lines.push(`H ${formatPrice(it.f.top)} | VAH ${formatPrice(it.f.vah)} | POC ${formatPrice(it.f.poc)} | VAL ${formatPrice(it.f.val)} | L ${formatPrice(it.f.bottom)}`);
+      lines.push('');
+    }
+    const delivery = await sendTelegram({ subject, text: lines.join('\n').trim() });
+    if (!delivery.ok) {
+      log(`[frvp-state] Telegram delivery failed for ${symbolId}: ${delivery.status} ${delivery.error || ''}`);
+      // keep old state for this symbol so it retries next run
+      for (let i = stateUpdates.length - 1; i >= 0; i--) if (stateUpdates[i][0].startsWith(`frvp_state:${symbolId}:`)) stateUpdates.splice(i, 1);
+      for (let i = records.length - 1; i >= 0; i--) if (records[i].symbol === symbolId) records.splice(i, 1);
+      continue;
+    }
+    sent++;
+  }
+
+  await recordAlerts(tablesDB, records);
+  await upsertStateRows(tablesDB, stateUpdates, nowMs);
+  log(sent ? `[frvp-state] Sent ${sent} Telegram message(s), ${records.length} event(s).` : '[frvp-state] No FRVP swing/zone changes.');
+  return { sent, events: records.length };
+}

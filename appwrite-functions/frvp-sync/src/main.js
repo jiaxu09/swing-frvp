@@ -1,7 +1,7 @@
 import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
 import { fetchSymbolKlines } from './fetch_klines.js';
-import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts } from './alerts.js';
+import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts } from './alerts.js';
 
 const DB_ID = 'frvp';
 const BUCKET_ID = 'chart_data';
@@ -128,7 +128,6 @@ export default async ({ req, res, log, error }) => {
 
     const klineMap = {};
     for (const sym of symbols) {
-      if (!isFull && sym.id !== 'BTC') continue;
       try {
         const tfData = await fetchSymbolKlines(sym, { months: 12, only1h: !isFull });
         klineMap[sym.id] = tfData;
@@ -153,6 +152,7 @@ export default async ({ req, res, log, error }) => {
       results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: false });
       results.fvg = await checkFvgAlerts(tablesDB, klineMap, emit);
       results.va = await checkVaBreakoutAlerts(tablesDB, klineMap, emit);
+      try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[frvp-state] ERROR ${e.message}`); results.frvpState = { error: e.message }; }
       await tablesDB.upsertRows({
         databaseId: DB_ID,
         tableId: 'alert_state',
@@ -165,6 +165,7 @@ export default async ({ req, res, log, error }) => {
       });
     } else {
       results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: true });
+      try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit, { tfs: ['1h'] }); } catch (e) { emit(`[frvp-state] ERROR ${e.message}`); results.frvpState = { error: e.message }; }
     }
 
     await tablesDB.upsertRows({

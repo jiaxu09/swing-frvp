@@ -228,7 +228,11 @@ export async function fetchSymbolKlines(entry, { months = 12, only1h = false } =
   }
 
   if (entry.source === 'yahoo') {
-    if (only1h) return result;
+    if (only1h) {
+      const k1h = await yahooTo1h(entry.symbol, Boolean(entry.includePrePost)).catch(() => []);
+      if (k1h.length > 0) result['1h'] = k1h.filter((b) => b.time >= nowMs - 120 * MS_PER_DAY);
+      return result;
+    }
     const [k4h, k1dFull, k1h] = await Promise.all([
       yahooTo4h(entry.symbol, Boolean(entry.includePrePost)),
       yahooTo1d(entry.symbol),
