@@ -665,7 +665,8 @@ export async function checkFrvpStateAlerts(tablesDB, klineMap, log, { tfs = ['1h
       const events = [];
       if (prev.h !== cur.h) events.push({ type: 'SWING_HIGH', short: `${tf} 新 Swing High`, detail: `Swing High ${formatPrice(prev.h)} → ${formatPrice(cur.h)}` });
       if (prev.l !== cur.l) events.push({ type: 'SWING_LOW', short: `${tf} 新 Swing Low`, detail: `Swing Low ${formatPrice(prev.l)} → ${formatPrice(cur.l)}` });
-      if (prev.z !== cur.z) events.push({ type: `ZONE_${cur.z}`, short: `${tf} ${zoneTransitionText(prev.z, cur.z)}`, detail: `${ZONE_EMOJI[cur.z]} ${ZONE_LABEL[prev.z]} → ${ZONE_LABEL[cur.z]}` });
+      // VA zone-change alerts only for 4h and above (1h was too noisy)
+      if (tf !== '1h' && prev.z !== cur.z) events.push({ type: `ZONE_${cur.z}`, short: `${tf} ${zoneTransitionText(prev.z, cur.z)}`, detail: `${ZONE_EMOJI[cur.z]} ${ZONE_LABEL[prev.z]} → ${ZONE_LABEL[cur.z]}` });
       if (!events.length) continue;
 
       if (!bySymbol.has(symbolId)) bySymbol.set(symbolId, []);
