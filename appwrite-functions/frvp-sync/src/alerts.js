@@ -302,7 +302,7 @@ function candleDirection(k) {
 function buildFvgEmail(alerts, nowMs) {
   const summaryTags = [...new Set(alerts.map((a) => `${a.symbol} ${a.tf}`))].slice(0, 4).join(', ');
   const more = alerts.length > 4 ? ` 等${alerts.length}条` : '';
-  const prefix = '[FRVP 阳阴线+FVG 信号]';
+  const prefix = '✅ FVG 已收盘确认';
   const subject = `${prefix} 检测到 ${alerts.length} 个新信号 (${summaryTags}${more})`;
 
   const lines = ['触发模式: 定时自动检测 (Appwrite Function)', `检测时间: ${formatNzt(nowMs)}`, `新信号数: ${alerts.length}`, ''];
@@ -704,4 +704,59 @@ export async function checkFrvpStateAlerts(tablesDB, klineMap, log, { tfs = ['1h
   await upsertStateRows(tablesDB, stateUpdates, nowMs);
   log(sent ? `[frvp-state] Sent ${sent} Telegram message(s), ${records.length} event(s).` : '[frvp-state] No FRVP swing/zone changes.');
   return { sent, events: records.length };
+}
+
+
+/* ---------------- 5. Live (unclosed bar) FVG Alerts — matches Pine FVG_WAIT_CLOSE=false ---------------- */
+
+function detectFvgAt(k, i) {
+  if (i < 2) return null;
+  const left = k[i - 2], right = k[i];
+  if (right.low > left.high) return { type: 'BULLISH_FVG', gapLow: left.high, gapHigh: right.low };
+  if (right.high < left.low) return { type: 'BEARISH_FVG', gapLow: right.high, gapHigh: left.low };
+  return null;
+}
+
+export async function checkFvgLiveAlerts(tablesDB, klineMap, log, { tfs = ['1d', '1w'] } = {}) {
+  const nowMs = Date.now();
+  const stateMap = await loadStateMap(tablesDB, 'fvglive:');
+  const msgs = [];
+  const stateUpdates = [];
+  for (const [symbolId, tfObj] of Object.entries(klineMap)) {
+    for (const tf of tfs) {
+      const raw = tfObj[tf];
+      if (!Array.isArray(raw) || raw.length < 3) continue;
+      const closedCount = getClosedKlines(raw, tf, nowMs).length;
+      if (closedCount >= raw.length) continue; // no live bar
+      const i = raw.length - 1;
+      const bar = raw[i];
+      const fvg = detectFvgAt(raw, i);
+      const stateKey = `fvglive:${symbolId}:${tf}`;
+      let prev = null; try { prev = JSON.parse(stateMap.get(stateKey) || 'null'); } catch (_) {}
+      const sameBar = prev && prev.t === bar.time;
+      const dir = (t) => (t === 'BULLISH_FVG' ? '看涨' : '看跌');
+      if (fvg && !(sameBar && prev.active)) {
+        msgs.push({ symbolId, stateKey, st: { t: bar.time, active: true, type: fvg.type, lo: fvg.gapLow, hi: fvg.gapHigh },
+          subject: `⏳ ${symbolId}｜${tf} ${dir(fvg.type)} FVG（未收盘）${formatPrice(fvg.gapLow)}–${formatPrice(fvg.gapHigh)}`,
+          text: `当前 ${tf} K线尚未收盘，收盘前价格回补缺口则失效。
+开盘 ${formatNzt(bar.time)}
+现价 ${formatPrice(bar.close)}  H ${formatPrice(bar.high)}  L ${formatPrice(bar.low)}` });
+      } else if (!fvg && sameBar && prev.active) {
+        msgs.push({ symbolId, stateKey, st: { ...prev, active: false },
+          subject: `❌ ${symbolId}｜${tf} ${dir(prev.type)} FVG 已失效（收盘前被回补）`,
+          text: `原缺口 ${formatPrice(prev.lo)}–${formatPrice(prev.hi)}
+现价 ${formatPrice(bar.close)}  H ${formatPrice(bar.high)}  L ${formatPrice(bar.low)}` });
+      }
+    }
+  }
+  let sent = 0;
+  for (const m of msgs) {
+    const d = await sendTelegram({ subject: m.subject, text: m.text });
+    if (!d.ok) { log(`[fvg-live] Telegram failed ${m.symbolId}: ${d.status} ${d.error || ''}`); continue; }
+    stateUpdates.push([m.stateKey, JSON.stringify(m.st)]);
+    sent++;
+  }
+  await upsertStateRows(tablesDB, stateUpdates, nowMs);
+  log(sent ? `[fvg-live] Sent ${sent} live FVG message(s).` : '[fvg-live] No live FVG changes.');
+  return { sent };
 }

@@ -1,7 +1,7 @@
 import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
 import { fetchSymbolKlines } from './fetch_klines.js';
-import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts } from './alerts.js';
+import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts } from './alerts.js';
 
 const DB_ID = 'frvp';
 const BUCKET_ID = 'chart_data';
@@ -155,6 +155,7 @@ export default async ({ req, res, log, error }) => {
       }
       results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: false });
       results.fvg = await checkFvgAlerts(tablesDB, klineMap, emit);
+      try { results.fvgLive = await checkFvgLiveAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[fvg-live] ERROR ${e.message}`); results.fvgLive = { error: e.message }; }
       results.va = await checkVaBreakoutAlerts(tablesDB, klineMap, emit);
       try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[frvp-state] ERROR ${e.message}`); results.frvpState = { error: e.message }; }
       await tablesDB.upsertRows({
