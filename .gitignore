@@ -3,3 +3,5 @@ node_modules/
 .venv/
 .npm-cache/
 .DS_Store
+__pycache__/
+research_desk/data/

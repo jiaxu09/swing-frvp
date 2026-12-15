@@ -56,26 +56,26 @@ function getClosedKlines(klines, tf, nowMs) {
   });
 }
 
-async function sendEmail({ subject, text, html }) {
-  const apiKey = process.env.RESEND_API;
-  const to = process.env.ALERT_EMAIL_TO;
-  const from = process.env.ALERT_EMAIL_FROM || 'FRVP Alerts <onboarding@resend.dev>';
-  if (!apiKey || !to) {
-    return { ok: false, status: 0, error: 'RESEND_API or ALERT_EMAIL_TO not configured' };
+async function sendTelegram({ subject, text }) {
+  const token = process.env.TELEGRAM_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) {
+    return { ok: false, status: 0, error: 'TELEGRAM_TOKEN or TELEGRAM_CHAT_ID not configured' };
   }
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ from, to: [to], subject, text, html }),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    return { ok: false, status: res.status, error: body.slice(0, 500) };
+  const body = `${subject || ''}\n\n${text || ''}`.trim();
+  const chunks = body.match(/[\s\S]{1,4000}/g) || [''];
+  for (const chunk of chunks) {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text: chunk, disable_web_page_preview: true }),
+    });
+    if (!res.ok) {
+      const err = await res.text().catch(() => '');
+      return { ok: false, status: res.status, error: err.slice(0, 500) };
+    }
   }
-  return { ok: true, status: res.status };
+  return { ok: true, status: 200 };
 }
 
 async function loadStateMap(tablesDB, prefix) {
@@ -240,9 +240,9 @@ export async function checkTrapAlerts(tablesDB, klineMap, log, { only1h = false 
   }
 
   pendingAlerts.sort((a, b) => a.trap.reclaimTime - b.trap.reclaimTime);
-  const delivery = await sendEmail(buildTrapEmail(pendingAlerts, nowMs));
+  const delivery = await sendTelegram(buildTrapEmail(pendingAlerts, nowMs));
   if (!delivery.ok) {
-    log(`[trap-check] Email delivery failed: ${delivery.status} ${delivery.error || ''}`);
+    log(`[trap-check] Telegram delivery failed: ${delivery.status} ${delivery.error || ''}`);
     return { sent: 0, error: delivery.error };
   }
 
@@ -260,7 +260,7 @@ export async function checkTrapAlerts(tablesDB, klineMap, log, { only1h = false 
     }))
   );
   await upsertStateRows(tablesDB, baselineUpdates, nowMs);
-  log(`[trap-check] Sent email with ${pendingAlerts.length} alert(s).`);
+  log(`[trap-check] Sent Telegram message with ${pendingAlerts.length} alert(s).`);
   return { sent: pendingAlerts.length };
 }
 
@@ -385,9 +385,9 @@ export async function checkFvgAlerts(tablesDB, klineMap, log) {
   }
 
   pendingAlerts.sort((a, b) => a.fvg.rightTime - b.fvg.rightTime);
-  const delivery = await sendEmail(buildFvgEmail(pendingAlerts, nowMs));
+  const delivery = await sendTelegram(buildFvgEmail(pendingAlerts, nowMs));
   if (!delivery.ok) {
-    log(`[fvg-check] Email delivery failed: ${delivery.status} ${delivery.error || ''}`);
+    log(`[fvg-check] Telegram delivery failed: ${delivery.status} ${delivery.error || ''}`);
     return { sent: 0, error: delivery.error };
   }
 
@@ -405,7 +405,7 @@ export async function checkFvgAlerts(tablesDB, klineMap, log) {
     }))
   );
   await upsertStateRows(tablesDB, baselineUpdates, nowMs);
-  log(`[fvg-check] Sent email with ${pendingAlerts.length} alert(s).`);
+  log(`[fvg-check] Sent Telegram message with ${pendingAlerts.length} alert(s).`);
   return { sent: pendingAlerts.length };
 }
 
@@ -565,9 +565,9 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
   }
 
   pendingAlerts.sort((a, b) => a.kline.time - b.kline.time);
-  const delivery = await sendEmail(buildVaEmail(pendingAlerts, nowMs));
+  const delivery = await sendTelegram(buildVaEmail(pendingAlerts, nowMs));
   if (!delivery.ok) {
-    log(`[va-check] Email delivery failed: ${delivery.status} ${delivery.error || ''}`);
+    log(`[va-check] Telegram delivery failed: ${delivery.status} ${delivery.error || ''}`);
     return { sent: 0, error: delivery.error };
   }
 
@@ -587,6 +587,6 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
     }))
   );
   await upsertStateRows(tablesDB, baselineUpdates, nowMs);
-  log(`[va-check] Sent email with ${pendingAlerts.length} alert(s).`);
+  log(`[va-check] Sent Telegram message with ${pendingAlerts.length} alert(s).`);
   return { sent: pendingAlerts.length };
 }

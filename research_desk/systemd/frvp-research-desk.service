@@ -1,0 +1,13 @@
+[Unit]
+Description=FRVP BTC 4h Daily Research & Verification Desk
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jiaxu/Projects/FRVP/research_desk
+ExecStartPre=-/usr/bin/node /home/jiaxu/Projects/coinglass/tools/swing_cvd_oi_frvp.js
+ExecStart=/usr/bin/python3 /home/jiaxu/Projects/FRVP/research_desk/nightly_research.py
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=frvp-research-desk

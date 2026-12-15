@@ -1,7 +1,7 @@
 {
   "name": "frvp-sync",
   "version": "1.0.0",
-  "description": "Scheduled Appwrite Function: fetches klines, uploads JSON to Storage, updates calendar, runs Trap/FVG/VA alerts via Resend",
+  "description": "Scheduled Appwrite Function: fetches klines, uploads JSON to Storage, updates calendar, runs Trap/FVG/VA alerts via Telegram",
   "type": "module",
   "main": "src/main.js",
   "dependencies": {

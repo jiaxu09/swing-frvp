@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly BTC 4h Research Report (Mon 13:15 NZT after weekly close, Persistent catch-up)
+
+[Timer]
+OnCalendar=Mon *-*-* 13:15:00 Pacific/Auckland
+Persistent=true
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

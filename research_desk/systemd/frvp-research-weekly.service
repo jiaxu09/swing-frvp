@@ -1,0 +1,12 @@
+[Unit]
+Description=FRVP BTC 4h Weekly Research Summary & Email Report
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jiaxu/Projects/FRVP/research_desk
+ExecStart=/usr/bin/python3 /home/jiaxu/Projects/FRVP/research_desk/weekly_report.py
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=frvp-research-weekly
