@@ -2,7 +2,7 @@ import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
 import { createRequire } from 'module';
 import { fetchSymbolKlines, fetchRecentDailyWeekly } from './fetch_klines.js';
-import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, getClosedKlines, FRVP_LOWER_TF } from './alerts.js';
+import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, getClosedKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
 
 const DB_ID = 'frvp';
 const BUCKET_ID = 'chart_data';
@@ -99,15 +99,44 @@ async function syncCalendar(tablesDB, log) {
   return rows.length;
 }
 
-async function pingHealthcheck(suffix, log) {
+async function pingHealthcheck(suffix, log, body = '') {
   const url = process.env.HEALTHCHECK_URL;
   if (!url) return;
   try {
-    await fetch(url.replace(/\/$/, '') + suffix, { signal: AbortSignal.timeout(10000) });
+    await fetch(url.replace(/\/$/, '') + suffix, {
+      method: body ? 'POST' : 'GET',
+      body: body ? String(body).slice(0, 10000) : undefined,
+      signal: AbortSignal.timeout(10000),
+    });
     log(`[healthcheck] ping${suffix || ' ok'}`);
   } catch (e) {
-    log(`[healthcheck] ping failed: ${e.message}`);
+    log(`[healthcheck] ping failed: ${describeErr(e)}`);
   }
+}
+
+// Only report /fail after FAIL_STREAK_THRESHOLD consecutive failed runs; single blips go to /log
+// (Healthchecks /log records the message without changing check status).
+const FAIL_STREAK_THRESHOLD = 2;
+async function reportHealth(tablesDB, failed, detail, log) {
+  let streak = 0;
+  try {
+    const page = await tablesDB.listRows({
+      databaseId: DB_ID, tableId: 'alert_state',
+      queries: [Query.equal('state_key', 'hc_fail_streak'), Query.limit(1)], total: false,
+    });
+    const st = rowData((page.rows || [])[0]);
+    if (st) streak = Number(st.value) || 0;
+  } catch (_) {}
+  streak = failed ? streak + 1 : 0;
+  try {
+    await tablesDB.upsertRows({
+      databaseId: DB_ID, tableId: 'alert_state',
+      rows: [{ $id: 'hc_fail_streak', state_key: 'hc_fail_streak', value: String(streak), updated_at: Date.now() }],
+    });
+  } catch (e) { log(`[healthcheck] streak save failed: ${describeErr(e)}`); }
+  if (!failed) return pingHealthcheck('', log);
+  const msg = `fail_streak=${streak}\n${detail}`;
+  return pingHealthcheck(streak >= FAIL_STREAK_THRESHOLD ? '/fail' : '/log', log, msg);
 }
 
 export default async ({ req, res, log, error }) => {
@@ -176,7 +205,7 @@ export default async ({ req, res, log, error }) => {
         }
         emit(`[sync] Uploaded ${sym.id}: ${Object.keys(tfData).join(',')}`);
       } catch (err) {
-        emit(`[sync] WARNING ${sym.id} failed: ${err.message}`);
+        emit(`[sync] WARNING ${sym.id} failed: ${describeErr(err)}`);
       }
     }
 
@@ -185,14 +214,14 @@ export default async ({ req, res, log, error }) => {
       try {
         results.calendar = await syncCalendar(tablesDB, emit);
       } catch (err) {
-        emit(`[calendar] WARNING: ${err.message}`);
-        results.calendar = { error: err.message };
+        emit(`[calendar] WARNING: ${describeErr(err)}`);
+        results.calendar = { error: describeErr(err) };
       }
-      results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: false });
-      results.fvg = await checkFvgAlerts(tablesDB, klineMap, emit);
-      results.va = await checkVaBreakoutAlerts(tablesDB, klineMap, emit);
-      try { results.vaTrue = await checkVaTrueBreakoutAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[va-true] ERROR ${e.message}`); results.vaTrue = { error: e.message }; }
-      try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[frvp-state] ERROR ${e.message}`); results.frvpState = { error: e.message }; }
+      try { results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: false }); } catch (e) { emit(`[trap] ERROR ${describeErr(e)}`); results.trap = { error: describeErr(e) }; }
+      try { results.fvg = await checkFvgAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[fvg] ERROR ${describeErr(e)}`); results.fvg = { error: describeErr(e) }; }
+      try { results.va = await checkVaBreakoutAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[va] ERROR ${describeErr(e)}`); results.va = { error: describeErr(e) }; }
+      try { results.vaTrue = await checkVaTrueBreakoutAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[va-true] ERROR ${describeErr(e)}`); results.vaTrue = { error: describeErr(e) }; }
+      try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[frvp-state] ERROR ${describeErr(e)}`); results.frvpState = { error: describeErr(e) }; }
       await tablesDB.upsertRows({
         databaseId: DB_ID,
         tableId: 'alert_state',
@@ -204,8 +233,8 @@ export default async ({ req, res, log, error }) => {
         }],
       });
     } else {
-      results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: true });
-      try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit, { tfs: ['1h'] }); } catch (e) { emit(`[frvp-state] ERROR ${e.message}`); results.frvpState = { error: e.message }; }
+      try { results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: true }); } catch (e) { emit(`[trap] ERROR ${describeErr(e)}`); results.trap = { error: describeErr(e) }; }
+      try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit, { tfs: ['1h'] }); } catch (e) { emit(`[frvp-state] ERROR ${describeErr(e)}`); results.frvpState = { error: describeErr(e) }; }
     }
 
     // FVG live + retrace checks run every hour (1d/1w)
@@ -215,11 +244,11 @@ export default async ({ req, res, log, error }) => {
         fvgMap = {};
         for (const sym of symbols) {
           try { fvgMap[sym.id] = await fetchRecentDailyWeekly(sym); }
-          catch (err) { emit(`[fvg] WARNING ${sym.id} daily fetch failed: ${err.message}`); }
+          catch (err) { emit(`[fvg] WARNING ${sym.id} daily fetch failed: ${describeErr(err)}`); }
         }
       }
-      try { results.fvgLive = await checkFvgLiveAlerts(tablesDB, fvgMap, emit); } catch (e) { emit(`[fvg-live] ERROR ${e.message}`); results.fvgLive = { error: e.message }; }
-      try { results.fvgTap = await checkFvgRetraceAlerts(tablesDB, fvgMap, emit); } catch (e) { emit(`[fvg-tap] ERROR ${e.message}`); results.fvgTap = { error: e.message }; }
+      try { results.fvgLive = await checkFvgLiveAlerts(tablesDB, fvgMap, emit); } catch (e) { emit(`[fvg-live] ERROR ${describeErr(e)}`); results.fvgLive = { error: describeErr(e) }; }
+      try { results.fvgTap = await checkFvgRetraceAlerts(tablesDB, fvgMap, emit); } catch (e) { emit(`[fvg-tap] ERROR ${describeErr(e)}`); results.fvgTap = { error: describeErr(e) }; }
     }
 
     // FRVP snapshots run AFTER all alerts so they never delay alert delivery.
@@ -235,7 +264,7 @@ export default async ({ req, res, log, error }) => {
             ? getClosedKlines(tfData[lowerTf], lowerTf, snapNow)
             : null;
           try { count += await uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, snapNow); }
-          catch (e) { emit(`[frvp-snap] WARNING ${symId}_${tf}: ${e.message}`); }
+          catch (e) { emit(`[frvp-snap] WARNING ${symId}_${tf}: ${describeErr(e)}`); }
         }
       }
       emit(`[frvp-snap] Uploaded ${count} snapshot rows`);
@@ -254,11 +283,14 @@ export default async ({ req, res, log, error }) => {
 
     // Calendar is a non-critical external feed; its timeouts should not mark the sync as failed.
     const hadError = Object.entries(results).some(([k, r]) => k !== 'calendar' && r && typeof r === 'object' && r.error);
-    await pingHealthcheck(hadError ? '/fail' : '', emit);
+    const errDetail = Object.entries(results)
+      .filter(([k, r]) => k !== 'calendar' && r && typeof r === 'object' && r.error)
+      .map(([k, r]) => `${k}: ${r.error}`).join('\n');
+    await reportHealth(tablesDB, hadError, errDetail, emit);
     return res.json({ ok: true, mode: isFull ? 'full-4h' : '1h-only', results, logs });
   } catch (err) {
     error(`[frvp-sync] Fatal error: ${err.stack || err.message}`);
-    await pingHealthcheck('/fail', emit);
-    return res.json({ ok: false, error: err.message, logs }, 500);
+    await reportHealth(tablesDB, true, `fatal: ${err.stack || describeErr(err)}`, emit);
+    return res.json({ ok: false, error: describeErr(err), logs }, 500);
   }
 };

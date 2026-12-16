@@ -57,6 +57,38 @@ export function getClosedKlines(klines, tf, nowMs) {
   });
 }
 
+// Network-level errors (`fetch failed`, timeouts, ECONNRESET) and 5xx are retried with backoff.
+export function describeErr(e) {
+  if (!e) return 'unknown error';
+  const c = e.cause;
+  const cause = c ? ` (cause: ${c.code || c.name || ''} ${c.message || ''})`.replace(/\s+\)/, ')') : '';
+  return `${e.message || e}${cause}`;
+}
+
+async function tgPost(token, payload, maxRetries = 3) {
+  let lastErr;
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.status >= 500 && attempt < maxRetries - 1) {
+        lastErr = new Error(`HTTP ${res.status}`);
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      return res;
+    } catch (e) {
+      lastErr = e;
+      if (attempt < maxRetries - 1) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+  }
+  throw new Error(`telegram: ${describeErr(lastErr)} after ${maxRetries} tries`);
+}
+
 async function sendTelegram({ subject, text }) {
   const token = process.env.TELEGRAM_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
@@ -66,19 +98,12 @@ async function sendTelegram({ subject, text }) {
   const body = `${subject || ''}\n\n${text || ''}`.trim();
   const chunks = body.match(/[\s\S]{1,4000}/g) || [''];
   for (const chunk of chunks) {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text: chunk, disable_web_page_preview: true }),
-    });
+    const res = await tgPost(token, { chat_id: chatId, text: chunk, disable_web_page_preview: true });
     if (res.status === 429) {
       const j = await res.json().catch(() => ({}));
       const wait = ((j.parameters && j.parameters.retry_after) || 3) * 1000;
       await new Promise((r) => setTimeout(r, wait));
-      const again = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: chatId, text: chunk, disable_web_page_preview: true }),
-      });
+      const again = await tgPost(token, { chat_id: chatId, text: chunk, disable_web_page_preview: true });
       if (!again.ok) return { ok: false, status: again.status, error: (await again.text().catch(() => '')).slice(0, 500) };
     } else if (!res.ok) {
       const err = await res.text().catch(() => '');
