@@ -66,36 +66,43 @@ function stats(name, tr) {
       zone[i] = c > f.vah ? 'ABOVE' : c < f.val ? 'BELOW' : 'INSIDE'; }
   }
   console.log(`TF=${TF} bars=${k.length} ${new Date(k[0].time).toISOString().slice(0, 10)} -> ${new Date(k.at(-1).time).toISOString().slice(0, 10)} threshold=${PCT * 100}%`);
-  const fake = [], tru = []; let nB = 0, nNone = 0, busy = -1;
+  const fake = [], tru = []; let nB = 0, nNone = 0, busyTrue = -1, busyFake = -1;
   for (let i = 60; i < k.length - 1; i++) {
     const L = s[i - 1]; if (!L || L.vah == null || L.val == null || L.vah <= L.val) continue;
     const pc = k[i - 1].close, c = k[i].close;
     if (!(pc <= L.vah && pc >= L.val)) continue;
-    const dir = c > L.vah ? 1 : c < L.val ? -1 : 0; if (!dir || i <= busy) continue;
+    const dir = c > L.vah ? 1 : c < L.val ? -1 : 0; if (!dir) continue;
     nB++;
     const lvl = dir > 0 ? L.vah : L.val, trig = lvl * (1 + dir * PCT);
+    const useClose = BODYF === 'close' || BODYF === 'both';
+    const closeAlreadyPast = !useClose && (dir > 0 ? c >= trig : c <= trig);
     let ext = dir > 0 ? k[i].high : k[i].low, done = false;
-    // breakout bar itself already beyond 2%?
-    for (let j = i; j <= Math.min(k.length - 2, i + WIN) && !done; j++) {
+    for (let j = i + 1; j <= Math.min(k.length - 2, i + WIN) && !done; j++) {
       const b = k[j];
-      const useClose = BODYF === 'close' || BODYF === 'both';
-      const reached = useClose ? (dir > 0 ? b.close >= trig : b.close <= trig) : (dir > 0 ? b.high >= trig : b.low <= trig);
-      if (reached) { // TRUE: stop-entry at trig
+      const reached = useClose ? (dir > 0 ? b.close >= trig : b.close <= trig) : (!closeAlreadyPast && (dir > 0 ? b.high >= trig : b.low <= trig));
+      if (reached) { // TRUE: stop-entry at trig (or close) after bar i
+        if (i <= busyTrue) { done = true; break; }
         const vb = volOk(k, i), vt = volOk(k, j);
         if ((VOLF === 'brk' && !vb) || (VOLF === 'trig' && !vt) || (VOLF === 'both' && !(vb && vt))) { done = true; break; }
         if (BODYF === 'body' || BODYF === 'both') { const bb = k[i], rng = bb.high - bb.low, body = bb.close - bb.open;
           if (!(rng > 0 && Math.abs(body) / rng >= 0.5 && Math.sign(body) === dir)) { done = true; break; } }
-        const ent = useClose ? b.close : trig;
+        const ent = useClose ? b.close : (dir > 0 ? Math.max(b.open, trig) : Math.min(b.open, trig));
         const risk = Math.abs(ent - lvl);
+        // Check entry bar SL conservatively when stop-entry fills intrabar
+        if (!useClose && (dir > 0 ? b.low <= lvl : b.high >= lvl)) {
+          tru.push({ ret: dir * (lvl - ent) / ent - FEE, z: zone[j], d: dir }); busyTrue = j; done = true; break;
+        }
         const r = sim(k, j, dir, lvl, ent + dir * RR * risk, HOLD, false);
-        tru.push({ ret: dir * (r.exit - ent) / ent - FEE, z: zone[j], d: dir }); busy = r.j; done = true; break;
+        tru.push({ ret: dir * (r.exit - ent) / ent - FEE, z: zone[j], d: dir }); busyTrue = r.j; done = true; break;
       }
       ext = dir > 0 ? Math.max(ext, b.high) : Math.min(ext, b.low);
-      if (j > i && (dir > 0 ? b.close < lvl : b.close > lvl)) { // FAKE: back inside before 2%
-        const e = b.close, sl = ext, tp = L.poc;
-        if ((dir > 0 && tp < e && sl > e) || (dir < 0 && tp > e && sl < e)) {
-          const r = sim(k, j, -dir, sl, tp, HOLD, false);
-          fake.push({ ret: -dir * (r.exit - e) / e - FEE, z: zone[j], d: -dir }); busy = r.j;
+      if (dir > 0 ? b.close < lvl : b.close > lvl) { // FAKE: back inside before trig
+        if (i > busyFake) {
+          const e = b.close, sl = ext, tp = L.poc;
+          if ((dir > 0 && tp < e && sl > e) || (dir < 0 && tp > e && sl < e)) {
+            const r = sim(k, j, -dir, sl, tp, HOLD, false);
+            fake.push({ ret: -dir * (r.exit - e) / e - FEE, z: zone[j], d: -dir }); busyFake = r.j;
+          }
         }
         done = true;
       }

@@ -2,7 +2,7 @@ import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
 import { createRequire } from 'module';
 import { fetchSymbolKlines, fetchRecentDailyWeekly } from './fetch_klines.js';
-import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts } from './alerts.js';
+import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, getClosedKlines, FRVP_LOWER_TF } from './alerts.js';
 
 const DB_ID = 'frvp';
 const BUCKET_ID = 'chart_data';
@@ -12,18 +12,21 @@ const { computeAllBarsFRVP } = require('./frvp.cjs');
 const r6 = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 1e6) / 1e6);
 
 // Per-bar FRVP snapshots for backtesting -> Storage file frvp_{symbol}_{tf}.json
-async function uploadFrvpSnapshots(storage, symId, tf, bars) {
-  const now = Date.now();
-  const snaps = computeAllBarsFRVP(bars).map((s) => ({
-    time: s.time,
-    close_time: s.close_time,
-    closed: s.close_time != null ? s.close_time < now : false,
-    startTime: s.startTime,
-    bars: s.bars,
-    top: r6(s.top), bottom: r6(s.bottom),
-    highStrength: s.highStrength, lowStrength: s.lowStrength,
-    vah: r6(s.vah), poc: r6(s.poc), val: r6(s.val),
-  }));
+async function uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, now) {
+  const snaps = computeAllBarsFRVP(bars, lowerBars && lowerBars.length ? { lowerKlines: lowerBars } : {}).map((s) => {
+    // 1w bar close_time from aggregateWeekly is the last daily bar's close_time; use full Monday..Sunday end.
+    const closeMs = tf === '1w' ? s.time + 7 * 24 * 3600 * 1000 - 1 : s.close_time;
+    return {
+      time: s.time,
+      close_time: closeMs,
+      closed: closeMs != null ? closeMs < now : false,
+      startTime: s.startTime,
+      bars: s.bars,
+      top: r6(s.top), bottom: r6(s.bottom),
+      highStrength: s.highStrength, lowStrength: s.lowStrength,
+      vah: r6(s.vah), poc: r6(s.poc), val: r6(s.val),
+    };
+  });
   const fileId = `frvp_${symId}_${tf}`;
   try {
     await storage.deleteFile({ bucketId: BUCKET_ID, fileId });
@@ -222,11 +225,16 @@ export default async ({ req, res, log, error }) => {
     // FRVP snapshots run AFTER all alerts so they never delay alert delivery.
     // Failures here are logged only and do not fail the sync / healthcheck.
     {
+      const snapNow = Date.now();
       let count = 0;
       for (const [symId, tfData] of Object.entries(klineMap)) {
         for (const [tf, bars] of Object.entries(tfData || {})) {
           if (!Array.isArray(bars) || bars.length === 0) continue;
-          try { count += await uploadFrvpSnapshots(storage, symId, tf, bars); }
+          const lowerTf = FRVP_LOWER_TF[tf];
+          const lowerBars = lowerTf && Array.isArray(tfData?.[lowerTf])
+            ? getClosedKlines(tfData[lowerTf], lowerTf, snapNow)
+            : null;
+          try { count += await uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, snapNow); }
           catch (e) { emit(`[frvp-snap] WARNING ${symId}_${tf}: ${e.message}`); }
         }
       }
