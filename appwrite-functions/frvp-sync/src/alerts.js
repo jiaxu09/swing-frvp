@@ -733,6 +733,74 @@ export async function checkFrvpStateAlerts(tablesDB, klineMap, log, { tfs = ['1h
 }
 
 
+/* ---------------- 4b. Daily Digest (UTC daily close vs 1h/4h/1d/1w FRVP) ---------------- */
+
+export async function checkDailyDigestAlerts(tablesDB, klineMap, log, { tfs = ['1h', '4h', '1d', '1w'] } = {}) {
+  const nowMs = Date.now();
+  const lines = [`📊 FRVP 每日简报（UTC 收盘）`, formatNzt(nowMs), ''];
+  let count = 0;
+
+  for (const [symbolId, tfObj] of Object.entries(klineMap)) {
+    const dailyRaw = tfObj['1d'];
+    if (!Array.isArray(dailyRaw) || dailyRaw.length < 2) { log(`[digest] ${symbolId} no 1d data, skip`); continue; }
+    const dailyClosed = getClosedKlines(dailyRaw, '1d', nowMs);
+    if (!dailyClosed.length) { log(`[digest] ${symbolId} no closed 1d bar, skip`); continue; }
+    const lastDaily = dailyClosed[dailyClosed.length - 1];
+    const prevDaily = dailyClosed.length > 1 ? dailyClosed[dailyClosed.length - 2] : null;
+    const price = lastDaily.close;
+    const prevPrice = prevDaily ? prevDaily.close : null;
+    const chgPct = prevPrice ? ((price - prevPrice) / prevPrice) * 100 : null;
+
+    const rows = [];
+    for (const tf of tfs) {
+      const raw = tfObj[tf];
+      if (!Array.isArray(raw) || raw.length < 60) continue;
+      const closed = getClosedKlines(raw, tf, nowMs);
+      if (closed.length < 60) continue;
+      const lowerTf = FRVP_LOWER_TF[tf];
+      const lower = lowerTf && Array.isArray(tfObj[lowerTf])
+        ? getClosedKlines(tfObj[lowerTf], lowerTf, nowMs) : null;
+      let f;
+      try {
+        f = _computeSwingFRVP(closed, {
+          swingSize: FRVP_DEFAULT_SWING_SIZE, rowSize: FRVP_DEFAULT_ROW_SIZE,
+          valueAreaPct: FRVP_DEFAULT_VA_PCT, lowerKlines: lower,
+        });
+      } catch (e) { log(`[digest] ${symbolId} ${tf} compute failed: ${e.message}`); continue; }
+      if (!f || f.vah == null || f.val == null) continue;
+      const zoneToday = frvpZone(price, f);
+      const zoneYday = prevPrice != null ? frvpZone(prevPrice, f) : null;
+      rows.push({ tf, f, zoneToday, zoneYday });
+    }
+    if (!rows.length) continue;
+
+    count++;
+    const chgStr = chgPct != null ? ` (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}% 较昨日)` : '';
+    lines.push(`━━ ${symbolId} ｜ 1D收盘 ${formatPrice(price)}${chgStr} ｜ ${formatNzt(lastDaily.time)} ━━`);
+    for (const r of rows) {
+      const moved = r.zoneYday != null && r.zoneYday !== r.zoneToday;
+      const transition = moved
+        ? ` (昨日 ${ZONE_EMOJI[r.zoneYday]}${ZONE_LABEL[r.zoneYday]} → 今日 ${ZONE_EMOJI[r.zoneToday]}${ZONE_LABEL[r.zoneToday]})`
+        : r.zoneYday != null ? ' (与昨日持平)' : '';
+      lines.push(`【${r.tf}】${ZONE_EMOJI[r.zoneToday]} ${ZONE_LABEL[r.zoneToday]}${transition}`);
+      lines.push(`  H ${formatPrice(r.f.top)} | VAH ${formatPrice(r.f.vah)} | POC ${formatPrice(r.f.poc)} | VAL ${formatPrice(r.f.val)} | L ${formatPrice(r.f.bottom)}`);
+    }
+    lines.push('');
+  }
+
+  if (!count) { log('[digest] No symbols with sufficient data; nothing sent.'); return { sent: 0 }; }
+
+  const subject = `📊 FRVP 每日简报（${count} 个标的）`;
+  const delivery = await sendTelegram({ subject, text: lines.join('\n').trim() });
+  if (!delivery.ok) {
+    log(`[digest] Telegram delivery failed: ${delivery.status} ${delivery.error || ''}`);
+    return { sent: 0, error: delivery.error };
+  }
+  log(`[digest] Sent daily digest for ${count} symbol(s).`);
+  return { sent: count };
+}
+
+
 /* ---------------- 5. Live (unclosed bar) FVG Alerts — matches Pine FVG_WAIT_CLOSE=false ---------------- */
 
 function detectFvgAt(k, i) {

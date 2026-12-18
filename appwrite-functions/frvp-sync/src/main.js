@@ -2,7 +2,7 @@ import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
 import { createRequire } from 'module';
 import { fetchSymbolKlines, fetchRecentDailyWeekly } from './fetch_klines.js';
-import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, getClosedKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
+import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, checkDailyDigestAlerts, getClosedKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
 
 const DB_ID = 'frvp';
 const BUCKET_ID = 'chart_data';
@@ -180,10 +180,12 @@ export default async ({ req, res, log, error }) => {
       // Ignore empty/non-JSON body on scheduled runs
     }
 
+    const isDigest = req.query?.digest === '1' || bodyObj?.digest === true;
     const isFull =
       req.query?.full === '1' ||
       bodyObj?.full === true ||
-      current4hBucket > last4hBucket;
+      current4hBucket > last4hBucket ||
+      isDigest;
 
     const symPage = await tablesDB.listRows({
       databaseId: DB_ID,
@@ -235,6 +237,14 @@ export default async ({ req, res, log, error }) => {
     } else {
       try { results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: true }); } catch (e) { emit(`[trap] ERROR ${describeErr(e)}`); results.trap = { error: describeErr(e) }; }
       try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit, { tfs: ['1h'] }); } catch (e) { emit(`[frvp-state] ERROR ${describeErr(e)}`); results.frvpState = { error: describeErr(e) }; }
+    }
+
+    // Daily digest: runs once/day at UTC 00:10 via a dedicated Appwrite schedule that calls
+    // this function with body {"digest": true}. Uses the latest closed 1D close price vs
+    // 1h/4h/1d/1w FRVP value areas for every symbol.
+    if (isDigest) {
+      try { results.digest = await checkDailyDigestAlerts(tablesDB, klineMap, emit); }
+      catch (e) { emit(`[digest] ERROR ${describeErr(e)}`); results.digest = { error: describeErr(e) }; }
     }
 
     // FVG live + retrace checks run every hour (1d/1w)

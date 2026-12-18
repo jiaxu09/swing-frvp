@@ -90,14 +90,19 @@ export default async ({ req, res, error }) => {
       if (!expected || provided !== expected) {
         return jsonRes(res, req, 403, { error: 'Forbidden' });
       }
+      // mode=digest -> daily UTC-close FRVP summary (see checkDailyDigestAlerts in frvp-sync).
+      // Default (no mode) keeps the regular full-4h/1h-only sync behaviour.
+      const mode = String(query.mode || '');
+      const body = mode === 'digest' ? JSON.stringify({ digest: true }) : undefined;
       const functions = new Functions(createClient(req));
       const exec = await functions.createExecution({
         functionId: 'frvp-sync',
         async: true,
-        xpath: '/', // frvp-sync decides full-4h vs 1h-only via last_full_4h_bucket
+        xpath: '/', // frvp-sync decides full-4h vs 1h-only via last_full_4h_bucket (unless body.digest)
+        body,
         method: ExecutionMethod.POST,
       });
-      return jsonRes(res, req, 202, { ok: true, executionId: exec.$id, status: exec.status });
+      return jsonRes(res, req, 202, { ok: true, executionId: exec.$id, status: exec.status, mode: mode || 'sync' });
     }
 
     if (path === '/api/news') {
