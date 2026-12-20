@@ -235,7 +235,7 @@ export default async ({ req, res, log, error }) => {
         }],
       });
     } else {
-      try { results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: true }); } catch (e) { emit(`[trap] ERROR ${describeErr(e)}`); results.trap = { error: describeErr(e) }; }
+      // 1h liquidity trap alerts disabled per user request; checkTrapAlerts({only1h:true}) is now a no-op, so skip it.
       try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit, { tfs: ['1h'] }); } catch (e) { emit(`[frvp-state] ERROR ${describeErr(e)}`); results.frvpState = { error: describeErr(e) }; }
     }
 
