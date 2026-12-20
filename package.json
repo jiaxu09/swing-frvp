@@ -7,6 +7,7 @@
     "start": "node server.js",
     "sync:klines": "node scripts/save_klines_to_mongo.js",
     "compute:frvp": "node scripts/compute_frvp.js",
+    "btc:swing-json": "node /home/jiaxu/Projects/coinglass/tools/swing_cvd_oi_frvp.js --refresh --summary",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

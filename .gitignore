@@ -6,3 +6,9 @@ node_modules/
 __pycache__/
 research_desk/data/
 research_desk/reports/desk.db
+data/*/klines_*.json
+data/BTC/hourly_plan_position.json
+data/BTC/hourly_plan_session.json
+data/BTC/latest_hourly_plan.txt
+data/BTC/swing_cvd_oi_frvp_4h.json
+data/backtest_smc_fvg/

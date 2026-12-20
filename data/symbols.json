@@ -20,27 +20,6 @@
     "includePrePost": false
   },
   {
-    "id": "GOLD",
-    "label": "GOLD / 黄金 (COMEX GC=F)",
-    "source": "yahoo",
-    "symbol": "GC=F",
-    "includePrePost": false
-  },
-  {
-    "id": "SILVER",
-    "label": "SILVER / 白银 (COMEX SI=F)",
-    "source": "yahoo",
-    "symbol": "SI=F",
-    "includePrePost": false
-  },
-  {
-    "id": "CL",
-    "label": "CL / WTI 原油 (NYMEX CL=F)",
-    "source": "yahoo",
-    "symbol": "CL=F",
-    "includePrePost": false
-  },
-  {
     "id": "NVDA",
     "label": "NVDA / 英伟达 (Nasdaq)",
     "source": "yahoo",
@@ -73,6 +52,41 @@
     "label": "QQQ / 纳指100 ETF (Nasdaq)",
     "source": "yahoo",
     "symbol": "QQQ",
+    "includePrePost": false
+  },
+  {
+    "id": "TSLA",
+    "label": "TSLA / 特斯拉 (Nasdaq)",
+    "source": "yahoo",
+    "symbol": "TSLA",
+    "includePrePost": false
+  },
+  {
+    "id": "AAPL",
+    "label": "AAPL / 苹果 (Nasdaq)",
+    "source": "yahoo",
+    "symbol": "AAPL",
+    "includePrePost": false
+  },
+  {
+    "id": "MSTR",
+    "label": "MSTR / MicroStrategy (Nasdaq)",
+    "source": "yahoo",
+    "symbol": "MSTR",
+    "includePrePost": false
+  },
+  {
+    "id": "COIN",
+    "label": "COIN / Coinbase (Nasdaq)",
+    "source": "yahoo",
+    "symbol": "COIN",
+    "includePrePost": false
+  },
+  {
+    "id": "PLTR",
+    "label": "PLTR / Palantir (NYSE)",
+    "source": "yahoo",
+    "symbol": "PLTR",
     "includePrePost": false
   }
 ]

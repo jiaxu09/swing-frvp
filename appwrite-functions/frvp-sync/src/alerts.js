@@ -65,54 +65,36 @@ export function describeErr(e) {
   return `${e.message || e}${cause}`;
 }
 
-async function tgPost(token, payload, maxRetries = 3) {
-  let lastErr;
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    try {
-      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (res.status >= 500 && attempt < maxRetries - 1) {
-        lastErr = new Error(`HTTP ${res.status}`);
-        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-        continue;
-      }
-      return res;
-    } catch (e) {
-      lastErr = e;
-      if (attempt < maxRetries - 1) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-    }
-  }
-  throw new Error(`telegram: ${describeErr(lastErr)} after ${maxRetries} tries`);
+const ALERT_PREFIX = '[FRVP Alert]';
+let _mailTransporter;
+function getMailTransporter() {
+  if (_mailTransporter) return _mailTransporter;
+  const nodemailer = require('nodemailer');
+  _mailTransporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_PASSWORD },
+  });
+  return _mailTransporter;
 }
 
-async function sendTelegram({ subject, text }) {
-  const token = process.env.TELEGRAM_TOKEN;
-  const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) {
-    return { ok: false, status: 0, error: 'TELEGRAM_TOKEN or TELEGRAM_CHAT_ID not configured' };
+// Sends an alert email via Gmail SMTP (replaces the old Telegram delivery).
+// `kind` is a short category label used to build a consistent subject prefix,
+// e.g. "[FRVP Alert] 诱多诱空信号 - BTC | 4h 诱多 (BULL_TRAP)".
+async function sendTelegram({ subject, text }, kind = '') {
+  const user = process.env.GMAIL_USER;
+  const pass = process.env.GMAIL_PASSWORD;
+  const to = process.env.TARGET_USER;
+  if (!user || !pass || !to) {
+    return { ok: false, status: 0, error: 'GMAIL_USER, GMAIL_PASSWORD or TARGET_USER not configured' };
   }
-  const body = `${subject || ''}\n\n${text || ''}`.trim();
-  const chunks = body.match(/[\s\S]{1,4000}/g) || [''];
-  for (const chunk of chunks) {
-    const res = await tgPost(token, { chat_id: chatId, text: chunk, disable_web_page_preview: true });
-    if (res.status === 429) {
-      const j = await res.json().catch(() => ({}));
-      const wait = ((j.parameters && j.parameters.retry_after) || 3) * 1000;
-      await new Promise((r) => setTimeout(r, wait));
-      const again = await tgPost(token, { chat_id: chatId, text: chunk, disable_web_page_preview: true });
-      if (!again.ok) return { ok: false, status: again.status, error: (await again.text().catch(() => '')).slice(0, 500) };
-    } else if (!res.ok) {
-      const err = await res.text().catch(() => '');
-      return { ok: false, status: res.status, error: err.slice(0, 500) };
-    }
-    // Telegram: ~1 msg/sec per chat
-    await new Promise((r) => setTimeout(r, 1100));
+  const fullSubject = `${ALERT_PREFIX}${kind ? ` ${kind} - ` : ' '}${subject || ''}`.trim();
+  try {
+    const transporter = getMailTransporter();
+    await transporter.sendMail({ from: user, to, subject: fullSubject, text: text || '' });
+    return { ok: true, status: 200 };
+  } catch (e) {
+    return { ok: false, status: 0, error: describeErr(e) };
   }
-  return { ok: true, status: 200 };
 }
 
 async function loadStateMap(tablesDB, prefix) {
@@ -277,7 +259,7 @@ export async function checkTrapAlerts(tablesDB, klineMap, log, { only1h = false 
   }
 
   pendingAlerts.sort((a, b) => a.trap.reclaimTime - b.trap.reclaimTime);
-  const delivery = await sendTelegram(buildTrapEmail(pendingAlerts, nowMs));
+  const delivery = await sendTelegram(buildTrapEmail(pendingAlerts, nowMs), '诱多诱空信号');
   if (!delivery.ok) {
     log(`[trap-check] Telegram delivery failed: ${delivery.status} ${delivery.error || ''}`);
     return { sent: 0, error: delivery.error };
@@ -422,7 +404,7 @@ export async function checkFvgAlerts(tablesDB, klineMap, log) {
   }
 
   pendingAlerts.sort((a, b) => a.fvg.rightTime - b.fvg.rightTime);
-  const delivery = await sendTelegram(buildFvgEmail(pendingAlerts, nowMs));
+  const delivery = await sendTelegram(buildFvgEmail(pendingAlerts, nowMs), 'K线FVG信号');
   if (!delivery.ok) {
     log(`[fvg-check] Telegram delivery failed: ${delivery.status} ${delivery.error || ''}`);
     return { sent: 0, error: delivery.error };
@@ -602,7 +584,7 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
   }
 
   pendingAlerts.sort((a, b) => a.kline.time - b.kline.time);
-  const delivery = await sendTelegram(buildVaEmail(pendingAlerts, nowMs));
+  const delivery = await sendTelegram(buildVaEmail(pendingAlerts, nowMs), 'VA突破信号');
   if (!delivery.ok) {
     log(`[va-check] Telegram delivery failed: ${delivery.status} ${delivery.error || ''}`);
     return { sent: 0, error: delivery.error };
@@ -715,9 +697,9 @@ export async function checkFrvpStateAlerts(tablesDB, klineMap, log, { tfs = ['1h
       lines.push(`H ${formatPrice(it.f.top)} | VAH ${formatPrice(it.f.vah)} | POC ${formatPrice(it.f.poc)} | VAL ${formatPrice(it.f.val)} | L ${formatPrice(it.f.bottom)}`);
       lines.push('');
     }
-    const delivery = await sendTelegram({ subject, text: lines.join('\n').trim() });
+    const delivery = await sendTelegram({ subject, text: lines.join('\n').trim() }, '摆动区域状态');
     if (!delivery.ok) {
-      log(`[frvp-state] Telegram delivery failed for ${symbolId}: ${delivery.status} ${delivery.error || ''}`);
+      log(`[frvp-state] Email delivery failed for ${symbolId}: ${delivery.status} ${delivery.error || ''}`);
       // keep old state for this symbol so it retries next run
       for (let i = stateUpdates.length - 1; i >= 0; i--) if (stateUpdates[i][0].startsWith(`frvp_state:${symbolId}:`)) stateUpdates.splice(i, 1);
       for (let i = records.length - 1; i >= 0; i--) if (records[i].symbol === symbolId) records.splice(i, 1);
@@ -777,12 +759,21 @@ export async function checkDailyDigestAlerts(tablesDB, klineMap, log, { tfs = ['
     count++;
     const chgStr = chgPct != null ? ` (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}% 较昨日)` : '';
     lines.push(`━━ ${symbolId} ｜ 1D收盘 ${formatPrice(price)}${chgStr} ｜ ${formatNzt(lastDaily.time)} ━━`);
+
+    const h4 = rows.find((r) => r.tf === '4h');
+    const h4Moved = h4 && h4.zoneYday != null && h4.zoneYday !== h4.zoneToday;
+    if (h4Moved) {
+      lines.push(`⚠️ 【4H 关键变化】${zoneTransitionText(h4.zoneYday, h4.zoneToday)}（${ZONE_EMOJI[h4.zoneYday]}${ZONE_LABEL[h4.zoneYday]} → ${ZONE_EMOJI[h4.zoneToday]}${ZONE_LABEL[h4.zoneToday]}）`);
+      lines.push(`  VAH ${formatPrice(h4.f.vah)} | POC ${formatPrice(h4.f.poc)} | VAL ${formatPrice(h4.f.val)}`);
+    }
+
     for (const r of rows) {
       const moved = r.zoneYday != null && r.zoneYday !== r.zoneToday;
+      const emphasis = r.tf === '4h' && moved ? '⚠️ ' : '';
       const transition = moved
-        ? ` (昨日 ${ZONE_EMOJI[r.zoneYday]}${ZONE_LABEL[r.zoneYday]} → 今日 ${ZONE_EMOJI[r.zoneToday]}${ZONE_LABEL[r.zoneToday]})`
+        ? ` (${zoneTransitionText(r.zoneYday, r.zoneToday)}: ${ZONE_EMOJI[r.zoneYday]}${ZONE_LABEL[r.zoneYday]} → ${ZONE_EMOJI[r.zoneToday]}${ZONE_LABEL[r.zoneToday]})`
         : r.zoneYday != null ? ' (与昨日持平)' : '';
-      lines.push(`【${r.tf}】${ZONE_EMOJI[r.zoneToday]} ${ZONE_LABEL[r.zoneToday]}${transition}`);
+      lines.push(`${emphasis}【${r.tf}】${ZONE_EMOJI[r.zoneToday]} ${ZONE_LABEL[r.zoneToday]}${transition}`);
       lines.push(`  H ${formatPrice(r.f.top)} | VAH ${formatPrice(r.f.vah)} | POC ${formatPrice(r.f.poc)} | VAL ${formatPrice(r.f.val)} | L ${formatPrice(r.f.bottom)}`);
     }
     lines.push('');
@@ -791,9 +782,9 @@ export async function checkDailyDigestAlerts(tablesDB, klineMap, log, { tfs = ['
   if (!count) { log('[digest] No symbols with sufficient data; nothing sent.'); return { sent: 0 }; }
 
   const subject = `📊 FRVP 每日简报（${count} 个标的）`;
-  const delivery = await sendTelegram({ subject, text: lines.join('\n').trim() });
+  const delivery = await sendTelegram({ subject, text: lines.join('\n').trim() }, '每日简报');
   if (!delivery.ok) {
-    log(`[digest] Telegram delivery failed: ${delivery.status} ${delivery.error || ''}`);
+    log(`[digest] Email delivery failed: ${delivery.status} ${delivery.error || ''}`);
     return { sent: 0, error: delivery.error };
   }
   log(`[digest] Sent daily digest for ${count} symbol(s).`);
@@ -845,8 +836,8 @@ export async function checkFvgLiveAlerts(tablesDB, klineMap, log, { tfs = ['1d',
   }
   let sent = 0;
   for (const m of msgs) {
-    const d = await sendTelegram({ subject: m.subject, text: m.text });
-    if (!d.ok) { log(`[fvg-live] Telegram failed ${m.symbolId}: ${d.status} ${d.error || ''}`); continue; }
+    const d = await sendTelegram({ subject: m.subject, text: m.text }, '实时FVG');
+    if (!d.ok) { log(`[fvg-live] Email failed ${m.symbolId}: ${d.status} ${d.error || ''}`); continue; }
     stateUpdates.push([m.stateKey, JSON.stringify(m.st)]);
     sent++;
   }
@@ -907,8 +898,8 @@ export async function checkFvgRetraceAlerts(tablesDB, klineMap, log, { tfs = ['1
   const updates = [];
   let sent = 0;
   for (const m of msgs) {
-    const d = await sendTelegram({ subject: m.subject, text: m.text });
-    if (!d.ok) { log(`[fvg-tap] Telegram failed ${m.symbolId}: ${d.status}`); continue; }
+    const d = await sendTelegram({ subject: m.subject, text: m.text }, 'FVG回踩');
+    if (!d.ok) { log(`[fvg-tap] Email failed ${m.symbolId}: ${d.status}`); continue; }
     sent++;
     if (m.newState) updates.push([m.stateKey, m.newState]);
   }
@@ -920,8 +911,8 @@ export async function checkFvgRetraceAlerts(tablesDB, klineMap, log, { tfs = ['1
 // ---- 4h VAH/VAL true-breakout pending-order alert (validated with 1h-exact & gap-adjusted audit) ----
 // Rule: prev 4h close inside VA, current 4h close outside VA (levels from PREVIOUS bar's FRVP + 1h lowerKlines).
 // Pending stop entry at level*(1±2% / 2.5%), SL = level, TP = 2R. Order valid 12 bars (48h).
-// Only BTC & SILVER survived 1h-exact / overnight-gap validation (SOXL & MU dropped).
-const VA_TRUE_SYMBOLS = ['BTC', 'SILVER'];
+// Only BTC survived 1h-exact / overnight-gap validation (SOXL & MU dropped; SILVER removed from tracked symbols).
+const VA_TRUE_SYMBOLS = ['BTC'];
 const VA_TRUE_PCTS = [2, 2.5];
 const VA_TRUE_RR = 2;
 const VA_TRUE_CATCHUP_MS = 16 * 3600 * 1000;
@@ -982,8 +973,8 @@ export async function checkVaTrueBreakoutAlerts(tablesDB, klineMap, log) {
         `挂单有效期至 ${formatNzt(k[i].time + 4 * 3600e3 + 48 * 3600e3)}（12 根 4h）`,
         '若入场前 4h 收盘回到 VA 内，视为假突破，撤单。',
       ];
-      const delivery = await sendTelegram({ subject: `🎯 ${symbolId}｜4h VA 真突破挂单（${side}）`, text: lines.join('\n') });
-      if (!delivery.ok) { log(`[va-true] Telegram failed ${symbolId}: ${delivery.status} ${delivery.error || ''}`); continue; }
+      const delivery = await sendTelegram({ subject: `🎯 ${symbolId}｜4h VA 真突破挂单（${side}）`, text: lines.join('\n') }, 'VA真突破挂单');
+      if (!delivery.ok) { log(`[va-true] Email failed ${symbolId}: ${delivery.status} ${delivery.error || ''}`); continue; }
       await recordAlerts(tablesDB, [{ alert_key: key, kind: 'VA_TRUE', symbol: symbolId, tf: '4h', type: dir > 0 ? 'UP' : 'DN', label: `4h VA 真突破挂单 ${side}`, detail: lines[1], sentAt: nowMs }]);
       sent++;
       log(`[va-true] Sent ${key}`);
