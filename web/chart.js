@@ -39,10 +39,8 @@ const TF_COLORS = {
 const TF_LINE_WIDTH = { "4h": 1, "1d": 2, "1w": 3 };
 const PIVOT_MARKER_COLOR = { H: "#f85149", L: "#3fb950" };
 const TRAP_MARKER_COLOR = { BULL_TRAP: "#ff9100", BEAR_TRAP: "#00bcd4" };
-const TRAP_1H_MARKER_COLOR = { BULL_TRAP: "#ffc400", BEAR_TRAP: "#18ffff" };
 
 const TRAP_PARAMS = {
-  "1h": { pivotLen: 5, reclaimBars: 6, zThresh: -10, minSweepPct: 0.006, minReclaimPct: 0.003, cooldownBars: 5 },
   "4h": { pivotLen: 5, reclaimBars: 6, zThresh: -10, minSweepPct: 0.006, minReclaimPct: 0.003, cooldownBars: 5 },
   "1d": { pivotLen: 5, reclaimBars: 6, zThresh: -10, minSweepPct: 0.015, minReclaimPct: 0.0075, cooldownBars: 5 },
   "1w": { pivotLen: 3, reclaimBars: 6, zThresh: -10, minSweepPct: 0.02, minReclaimPct: 0.01, cooldownBars: 3 },
@@ -84,8 +82,7 @@ const state = {
   cryptoNewsUpdatedAt: null,
   trendlines: {},   // { "4h": {upper, lower, pivots}, ... }
   traps: {},        // { "4h": [...], "1d": [...], "1w": [...] }
-  traps1h: [],       // 1h-timeframe traps, shown overlaid on the 4h chart
-  klines1h: null,    // cached 1h klines fetched from Binance for the 1h-on-4h overlay
+  klines1h: null,    // cached 1h klines fetched from Binance for the 1h FRVP
   frvp: {},         // { "4h": {...}, "1d": {...}, "1w": {...} }
   displayTf: "4h",
   chart: null,
@@ -271,39 +268,6 @@ async function loadKlines(symbolId, { useCache = false } = {}) {
     for (const [tf, data] of frvpEntries) state.frvpHistory[tf] = data;
   } else {
     state.frvpHistory = {};
-  }
-}
-
-// 1h诱多/诱空默认勾选：首次渲染后按需拉取 1h K线并重绘标记
-async function ensure1hTrapsIfEnabled() {
-  const el = document.getElementById("toggle-1h-traps");
-  if (!el || !el.checked) return;
-  if (state.symbolId !== "BTC") return;
-  if (state.traps1h && state.traps1h.length > 0) return;
-  await loadAndDetect1hTraps();
-  renderPivotMarkers();
-}
-
-async function loadAndDetect1hTraps() {
-  try {
-    const storageUrl = appwriteStorageUrl(`${state.symbolId}_1h`);
-    const staticPath = `../data/${encodeURIComponent(state.symbolId)}/klines_1h.json`;
-    // reuse 1h klines already loaded by loadKlines (avoid a second ~370KB download)
-    const klines1h = (Array.isArray(state.klines1h) && state.klines1h.length > 0)
-      ? state.klines1h
-      : await fetchJsonWithFallback(storageUrl, staticPath);
-    if (!Array.isArray(klines1h) || klines1h.length === 0) {
-      state.traps1h = [];
-      state.klines1h = null;
-      console.warn("1h K线为空（当前品种可能没有1h数据，仅BTC/Binance品种支持）");
-      return;
-    }
-    state.klines1h = klines1h;
-    state.traps1h = detectLiquidityTraps(klines1h, TRAP_PARAMS["1h"]);
-  } catch (err) {
-    console.warn("加载1h K线/检测诱多诱空失败:", err.message);
-    state.traps1h = [];
-    state.klines1h = null;
   }
 }
 
@@ -939,7 +903,6 @@ function renderTrendlines() {
 function renderPivotMarkers() {
   const showPivots = document.getElementById("toggle-pivots").checked;
   const showTraps = document.getElementById("toggle-traps") && document.getElementById("toggle-traps").checked;
-  const show1hTraps = document.getElementById("toggle-1h-traps") && document.getElementById("toggle-1h-traps").checked;
 
   let markers = [];
 
@@ -966,20 +929,6 @@ function renderPivotMarkers() {
         shape: e.type === "BULL_TRAP" ? "arrowDown" : "arrowUp",
         text: e.type === "BULL_TRAP" ? `诱多 ${e.levelPrice.toFixed(0)}` : `诱空 ${e.levelPrice.toFixed(0)}`,
         size: 2,
-      }))
-    );
-  }
-
-  if (show1hTraps) {
-    const traps1h = state.traps1h || [];
-    markers = markers.concat(
-      traps1h.map(e => ({
-        time: toLWTime(e.reclaimTime),
-        position: e.type === "BULL_TRAP" ? "aboveBar" : "belowBar",
-        color: TRAP_1H_MARKER_COLOR[e.type],
-        shape: e.type === "BULL_TRAP" ? "arrowDown" : "arrowUp",
-        text: e.type === "BULL_TRAP" ? `1h诱多 ${e.levelPrice.toFixed(0)}` : `1h诱空 ${e.levelPrice.toFixed(0)}`,
-        size: 1,
       }))
     );
   }
@@ -1277,7 +1226,6 @@ async function switchSymbol(symbolId) {
   state.replay.active = false;
   state.replay.pickMode = false;
   if (state.symbolId !== symbolId) {
-    state.traps1h = [];
     state.klines1h = null;
   }
   state.symbolId = symbolId;
@@ -1296,7 +1244,6 @@ async function switchSymbol(symbolId) {
   renderLivePriceLine();
   renderExchangeBalances();
   renderEtfFlows();
-  await ensure1hTrapsIfEnabled();
 }
 
 function applyDisplayTimeframe(nextTf) {
@@ -1551,15 +1498,6 @@ function wireControls() {
   }
   document.getElementById("toggle-pivots").addEventListener("change", renderPivotMarkers);
   document.getElementById("toggle-traps").addEventListener("change", renderPivotMarkers);
-  const toggle1hTraps = document.getElementById("toggle-1h-traps");
-  if (toggle1hTraps) {
-    toggle1hTraps.addEventListener("change", async (e) => {
-      if (e.target.checked && (!state.traps1h || state.traps1h.length === 0)) {
-        await loadAndDetect1hTraps();
-      }
-      renderPivotMarkers();
-    });
-  }
   const toggle1hFrvp = document.getElementById("toggle-1h-frvp");
   if (toggle1hFrvp) toggle1hFrvp.addEventListener("change", renderFRVP);
   document.getElementById("toggle-frvp-hl").addEventListener("change", renderFRVP);
@@ -1674,7 +1612,6 @@ async function main() {
 
   status.textContent = "首次计算中…";
   await fullRecomputeAndRender(true);
-  await ensure1hTrapsIfEnabled();
   status.textContent = "";
 
   sideDataPromise.then(() => {
@@ -1732,9 +1669,6 @@ async function main() {
       if (hasNewKlines) {
         if (latestVersion) state.dataVersion = latestVersion;
         await Promise.all([loadKlines(activeId), loadCalendarEvents(), loadExchangeBalances(activeId), loadEtfFlows(activeId)]);
-        if (state.symbolId === activeId && document.getElementById("toggle-1h-traps")?.checked && activeId === "BTC") {
-          await loadAndDetect1hTraps();
-        }
       } else {
         await loadCalendarEvents();
       }
