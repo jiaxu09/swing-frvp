@@ -2,7 +2,7 @@ import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
 import { createRequire } from 'module';
 import { fetchSymbolKlines, fetchRecentDailyWeekly } from './fetch_klines.js';
-import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, checkDailyDigestAlerts, getClosedKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
+import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, checkVaCompressionAlerts, checkDailyDigestAlerts, getClosedKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
 
 const DB_ID = 'frvp';
 const BUCKET_ID = 'chart_data';
@@ -223,6 +223,7 @@ export default async ({ req, res, log, error }) => {
       try { results.fvg = await checkFvgAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[fvg] ERROR ${describeErr(e)}`); results.fvg = { error: describeErr(e) }; }
       try { results.va = await checkVaBreakoutAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[va] ERROR ${describeErr(e)}`); results.va = { error: describeErr(e) }; }
       try { results.vaTrue = await checkVaTrueBreakoutAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[va-true] ERROR ${describeErr(e)}`); results.vaTrue = { error: describeErr(e) }; }
+      try { results.vaComp = await checkVaCompressionAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[va-comp] ERROR ${describeErr(e)}`); results.vaComp = { error: describeErr(e) }; }
       try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[frvp-state] ERROR ${describeErr(e)}`); results.frvpState = { error: describeErr(e) }; }
       await tablesDB.upsertRows({
         databaseId: DB_ID,

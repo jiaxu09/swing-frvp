@@ -984,3 +984,180 @@ export async function checkVaTrueBreakoutAlerts(tablesDB, klineMap, log) {
   if (!sent) log('[va-true] No new 4h VA breakout setups.');
   return { sent };
 }
+
+/* ---------------- 7. 4h FRVP VA Compression Alerts ---------------- */
+
+function quantile(sorted, q) {
+  if (!sorted.length) return null;
+  const pos = (sorted.length - 1) * q;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  return sorted[base + 1] !== undefined
+    ? sorted[base] + rest * (sorted[base + 1] - sorted[base])
+    : sorted[base];
+}
+
+function pctRank(sorted, val) {
+  if (!sorted.length) return null;
+  let count = 0;
+  for (const x of sorted) if (x <= val) count++;
+  return (count / sorted.length) * 100;
+}
+
+function buildVaCompressionEmail(alerts, nowMs) {
+  const names = [...new Set(alerts.map((a) => a.symbol))];
+  const subject = `${names.join(', ')}｜${alerts.length} 个新压缩信号`;
+  const lines = [
+    `检测到 ${alerts.length} 个新的 4h FRVP VA 压缩信号（${formatNzt(nowMs)}）：`,
+    '',
+  ];
+  for (const a of alerts) {
+    const dimLabel = a.dim === 'VA_WIDTH' ? 'VA宽度压缩' : '筹码集中度压缩(VA/Range)';
+    const tierLabel = a.tier === 'P10' ? '🔴 严格压缩 (≤P10)' : '🟡 常规压缩 (≤P20)';
+    lines.push(`【${a.symbol}】4h ${dimLabel} · ${tierLabel}`);
+    lines.push(`  • 当前值：${a.curVal.toFixed(2)}%（历史 P${a.curPct.toFixed(1)}）`);
+    lines.push(`  • 阀值参考：P10=${a.p10.toFixed(2)}% / P20=${a.p20.toFixed(2)}% / 中位=${a.p50.toFixed(2)}%`);
+    lines.push(`  • 价格位置：${formatPrice(a.close)}（${a.posLabel}）`);
+    lines.push(`  • VA 区间：VAL ${formatPrice(a.val)} | POC ${formatPrice(a.poc)} | VAH ${formatPrice(a.vah)}`);
+    lines.push(`  • 摆动范围：${formatPrice(a.bottom)} ~ ${formatPrice(a.top)}（已持续 ${a.bars} 根 4h）`);
+    lines.push(`  • 时间：${formatNzt(a.barTime)}`);
+    lines.push('');
+  }
+  lines.push('说明：历史回测显示 4h VA 宽度 ≤ P20 时，未来 48h 突破 VA 概率显著提高，重点关注上下沿突破与假突破回收。');
+  return { subject, text: lines.join('\n').trim() };
+}
+
+export async function checkVaCompressionAlerts(tablesDB, klineMap, log) {
+  const nowMs = Date.now();
+  const stateMap = await loadStateMap(tablesDB, 'va_comp_state:');
+  const pendingAlerts = [];
+  const seedUpdates = [];
+  const stateUpdates = [];
+
+  for (const [symbolId, tfObj] of Object.entries(klineMap)) {
+    const raw = tfObj?.['4h'];
+    if (!Array.isArray(raw)) continue;
+    const closed = getClosedKlines(raw, '4h', nowMs);
+    if (closed.length < 120) continue;
+
+    const lower1h = Array.isArray(tfObj?.['1h'])
+      ? getClosedKlines(tfObj['1h'], '1h', nowMs)
+      : null;
+
+    const snaps = computeAllBarsFRVP(closed, {
+      swingSize: FRVP_DEFAULT_SWING_SIZE,
+      rowSize: FRVP_DEFAULT_ROW_SIZE,
+      valueAreaPct: FRVP_DEFAULT_VA_PCT,
+      lowerKlines: lower1h && lower1h.length ? lower1h : undefined,
+    });
+
+    const valid = [];
+    for (let i = 0; i < snaps.length; i++) {
+      const s = snaps[i];
+      if (!s || s.vah == null || s.val == null || s.poc == null || s.top == null || s.bottom == null) continue;
+      if (!(s.vah > s.val && s.poc > 0 && s.top > s.bottom)) continue;
+      valid.push({
+        snap: s,
+        close: closed[i].close,
+        vaW: ((s.vah - s.val) / s.poc) * 100,
+        vaRatio: ((s.vah - s.val) / (s.top - s.bottom)) * 100,
+      });
+    }
+    if (valid.length < 120) continue;
+
+    const vaWs = valid.map((v) => v.vaW).sort((a, b) => a - b);
+    const vaRatios = valid.map((v) => v.vaRatio).sort((a, b) => a - b);
+    const cur = valid[valid.length - 1];
+    const s = cur.snap;
+
+    let posLabel = 'VA内';
+    if (cur.close > s.vah) posLabel = 'VAH上方';
+    else if (cur.close < s.val) posLabel = 'VAL下方';
+
+    const dims = [
+      { dim: 'VA_WIDTH', val: cur.vaW, sorted: vaWs },
+      { dim: 'VA_RATIO', val: cur.vaRatio, sorted: vaRatios },
+    ];
+
+    for (const d of dims) {
+      const p10 = quantile(d.sorted, 0.10);
+      const p20 = quantile(d.sorted, 0.20);
+      const p50 = quantile(d.sorted, 0.50);
+      const curPct = pctRank(d.sorted, d.val);
+      const tier = d.val <= p10 ? 'P10' : d.val <= p20 ? 'P20' : 'NONE';
+      const swingId = String(s.startTime || s.time);
+      const stateKey = `va_comp_state:${symbolId}:${d.dim}`;
+      const curStateVal = `${swingId}:${tier}`;
+      const prevStateVal = stateMap.get(stateKey);
+
+      if (prevStateVal == null) {
+        seedUpdates.push([stateKey, curStateVal]);
+        log(`[va-comp] Seeded baseline ${stateKey} = ${curStateVal}`);
+        continue;
+      }
+
+      const [prevSwing, prevTier] = String(prevStateVal).split(':');
+      const isNewAlert =
+        tier !== 'NONE' && (
+          prevTier === 'NONE' ||
+          prevSwing !== swingId ||
+          (tier === 'P10' && prevTier === 'P20')
+        );
+
+      stateUpdates.push([stateKey, curStateVal]);
+      if (!isNewAlert) continue;
+
+      const alertKey = `vacomp:${symbolId}:4h:${d.dim}:${swingId}:${tier}`;
+      if (await hasAlertSent(tablesDB, alertKey)) continue;
+
+      pendingAlerts.push({
+        symbol: symbolId,
+        dim: d.dim,
+        tier,
+        curVal: d.val,
+        curPct,
+        p10,
+        p20,
+        p50,
+        close: cur.close,
+        posLabel,
+        vah: s.vah,
+        val: s.val,
+        poc: s.poc,
+        top: s.top,
+        bottom: s.bottom,
+        bars: s.bars,
+        barTime: s.time,
+        alertKey,
+      });
+    }
+  }
+
+  await upsertStateRows(tablesDB, seedUpdates, nowMs);
+
+  if (pendingAlerts.length === 0) {
+    await upsertStateRows(tablesDB, stateUpdates, nowMs);
+    log('[va-comp] No new 4h VA compression signals.');
+    return { sent: 0 };
+  }
+
+  const delivery = await sendTelegram(buildVaCompressionEmail(pendingAlerts, nowMs), '4h VA压缩信号');
+  if (!delivery.ok) {
+    log(`[va-comp] Email delivery failed: ${delivery.status} ${delivery.error || ''}`);
+    return { sent: 0, error: delivery.error || `HTTP ${delivery.status}` };
+  }
+
+  await recordAlerts(tablesDB, pendingAlerts.map((a) => ({
+    alert_key: a.alertKey,
+    kind: 'VA_COMP',
+    symbol: a.symbol,
+    tf: '4h',
+    type: `${a.dim}_${a.tier}`,
+    label: `4h ${a.dim === 'VA_WIDTH' ? 'VA宽度' : '筹码集中度'} ${a.tier}压缩`,
+    detail: `当前 ${a.curVal.toFixed(2)}% (P${a.curPct.toFixed(1)}, P20=${a.p20.toFixed(2)}%) | ${a.posLabel}`,
+    sentAt: nowMs,
+  })));
+  await upsertStateRows(tablesDB, stateUpdates, nowMs);
+  log(`[va-comp] Sent email with ${pendingAlerts.length} alert(s).`);
+  return { sent: pendingAlerts.length };
+}
