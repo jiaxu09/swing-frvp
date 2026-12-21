@@ -160,8 +160,7 @@ async function recordAlerts(tablesDB, records) {
 function buildTrapEmail(alerts, nowMs) {
   const summaryTags = [...new Set(alerts.map((a) => `${a.symbol} ${a.tf}`))].slice(0, 4).join(', ');
   const more = alerts.length > 4 ? ` 等${alerts.length}条` : '';
-  const prefix = '[FRVP 诱多/诱空信号]';
-  const subject = `${prefix} 检测到 ${alerts.length} 个新信号 (${summaryTags}${more})`;
+  const subject = `检测到 ${alerts.length} 个新信号 (${summaryTags}${more})`;
 
   const lines = ['触发模式: 定时自动检测 (Appwrite Function)', `检测时间: ${formatNzt(nowMs)}`, `新信号数: ${alerts.length}`, ''];
   for (const a of alerts) {
@@ -472,8 +471,7 @@ function detectVolumeVaBreakout(closedKlines, idx, frvpSnap) {
 function buildVaEmail(alerts, nowMs) {
   const summaryTags = [...new Set(alerts.map((a) => `${a.symbol} ${a.tf}`))].slice(0, 4).join(', ');
   const more = alerts.length > 4 ? ` 等${alerts.length}条` : '';
-  const prefix = '[FRVP 4H Value Area 突破信号]';
-  const subject = `${prefix} 检测到 ${alerts.length} 个新信号 (${summaryTags}${more})`;
+  const subject = `检测到 ${alerts.length} 个新信号 (${summaryTags}${more})`;
 
   const describe = (b) => {
     if (b.type === 'VAH_BREAK_UP') return { cn: '大阳线收盘站上 VAH (VAH_BREAK_UP)', color: '#16a34a' };
