@@ -192,7 +192,7 @@ function buildTrapEmail(alerts, nowMs) {
   }).join('');
 
   const html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111827;max-width:760px;">
-    <h2 style="margin:0 0 8px;">${escapeHtml(prefix)} 发现 ${alerts.length} 个新信号</h2>
+    <h2 style="margin:0 0 8px;">[FRVP 诱多/诱空信号] 发现 ${alerts.length} 个新信号</h2>
     <p style="margin:0 0 14px;color:#4b5563;font-size:14px;">触发模式: <b>定时自动检测 (Appwrite Function)</b> · 检测时间: ${escapeHtml(formatNzt(nowMs))}</p>
     <table style="border-collapse:collapse;width:100%;font-size:13px;border:1px solid #e5e7eb;">
       <thead><tr style="background:#f9fafb;text-align:left;">
@@ -510,7 +510,7 @@ function buildVaEmail(alerts, nowMs) {
   }).join('');
 
   const html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111827;max-width:760px;">
-    <h2 style="margin:0 0 8px;">${escapeHtml(prefix)} 发现 ${alerts.length} 个新信号</h2>
+    <h2 style="margin:0 0 8px;">[FRVP 4H Value Area 突破信号] 发现 ${alerts.length} 个新信号</h2>
     <p style="margin:0 0 14px;color:#4b5563;font-size:14px;">触发模式: <b>定时自动检测 (Appwrite Function)</b> · 检测时间: ${escapeHtml(formatNzt(nowMs))}</p>
     <table style="border-collapse:collapse;width:100%;font-size:13px;border:1px solid #e5e7eb;">
       <thead><tr style="background:#f9fafb;text-align:left;">
