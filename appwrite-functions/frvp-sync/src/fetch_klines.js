@@ -259,10 +259,14 @@ export async function fetchRecentDailyWeekly(entry) {
 }
 
 
-// ---- Aggregated BTC Open Interest (Binance + OKX + Bybit, summed) ----
+// ---- Aggregated BTC Open Interest (Binance + OKX + Bybit, all BTC-denominated) ----
 // Used for BTC VA breakout alerts (4h and 1h) to show whether aggregated OI
 // is rising or falling alongside a breakout. Best-effort: each exchange call
 // is isolated with catch so one exchange failing doesn't break the others.
+//
+// All three endpoints return point-in-time coin-denominated (BTC) OI snapshots
+// keyed by exact UTC timestamp `ts` (ms). For a kline covering [barTime, barTime + step),
+// the bar's OI change is (oi[barTime + step] - oi[barTime]) / oi[barTime].
 function bucketBy(ms, stepMs) {
   return Math.floor(ms / stepMs) * stepMs;
 }
@@ -281,28 +285,27 @@ async function fetchBinanceOiHist(symbol, period, stepMs, limit) {
   return out;
 }
 
-// OKX's open-interest-volume endpoint only supports period in [5m, 1H, 1D]
-// (4H returns error code 51000), so we always pull 1H granularity and, for
-// coarser buckets, keep the reading with the latest own-timestamp inside each
-// bucket (closest approximation to the bucket's closing OI) rather than
-// summing, since OI is a point-in-time level, not a flow.
-async function fetchOkxOiHist(ccy, stepMs, limit) {
-  const qs = new URLSearchParams({ ccy, period: '1H' });
-  const payload = await httpGetJson(`https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume?${qs.toString()}`);
+// Uses OKX's coin-denominated open-interest-history endpoint:
+// row = [ts, oiContracts, oiCcy (BTC), oiUsd].
+// Always fetches 1H granularity and keeps only exact boundary timestamps
+// (ts % stepMs === 0) so 4h snapshots sit on 00:00/04:00/... UTC, matching
+// Binance & Bybit's point-in-time snapshot convention.
+async function fetchOkxOiHist(baseAsset, stepMs, limit) {
   const perBucket = Math.max(1, Math.round(stepMs / (3600 * 1000)));
-  const rows = Array.isArray(payload?.data) ? payload.data.slice(0, limit * perBucket) : [];
-  const latestTsByBucket = new Map();
+  const qs = new URLSearchParams({
+    instId: `${baseAsset}-USDT-SWAP`,
+    period: '1H',
+    limit: String(Math.min(100, limit * perBucket + 1)),
+  });
+  const payload = await httpGetJson(`https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?${qs.toString()}`);
+  const rows = Array.isArray(payload?.data) ? payload.data : [];
   const out = new Map();
   for (const r of rows) {
     const ts = Number(r[0]);
-    const oiCcy = Number(r[2] ?? r[1]);
+    const oiCcy = Number(r[2]);
     if (!Number.isFinite(ts) || !Number.isFinite(oiCcy)) continue;
-    const b = bucketBy(ts, stepMs);
-    const prevTs = latestTsByBucket.get(b);
-    if (prevTs == null || ts > prevTs) {
-      latestTsByBucket.set(b, ts);
-      out.set(b, oiCcy);
-    }
+    if (ts % stepMs !== 0) continue;
+    out.set(ts, oiCcy);
   }
   return out;
 }
@@ -322,22 +325,18 @@ async function fetchBybitOiHist(symbol, period, stepMs, limit) {
 }
 
 // Returns { binance: Map, okx: Map, bybit: Map } of
-// Map<bucketStartMs, oiValue> for whichever of Binance/OKX/Bybit
-// succeeded (a failed exchange yields an empty Map, never throws). Values
-// are NOT unit-comparable across exchanges (Binance/Bybit are BTC-coin
-// denominated, OKX is USD-denominated) - callers must compare each
-// exchange's own series over time (% change), never sum the raw numbers
-// together.
+// Map<boundaryTsMs, oiBtc> for whichever of Binance/OKX/Bybit succeeded
+// (a failed exchange yields an empty Map, never throws).
+// All three series are coin-denominated (BTC).
 // tf: '1h' or '4h' (default '4h').
 export async function fetchAggregatedOi(baseAsset = 'BTC', tf = '4h', limit = 30) {
   const is1h = tf === '1h';
   const stepMs = is1h ? 3600 * 1000 : MS_PER_4H;
-  const periodBinance = is1h ? '1h' : '4h';
-  const periodBybit = is1h ? '1h' : '4h';
+  const period = is1h ? '1h' : '4h';
   const [binance, okx, bybit] = await Promise.all([
-    fetchBinanceOiHist(`${baseAsset}USDT`, periodBinance, stepMs, limit).catch(() => new Map()),
+    fetchBinanceOiHist(`${baseAsset}USDT`, period, stepMs, limit).catch(() => new Map()),
     fetchOkxOiHist(baseAsset, stepMs, limit).catch(() => new Map()),
-    fetchBybitOiHist(`${baseAsset}USDT`, periodBybit, stepMs, limit).catch(() => new Map()),
+    fetchBybitOiHist(`${baseAsset}USDT`, period, stepMs, limit).catch(() => new Map()),
   ]);
   return { binance, okx, bybit };
 }

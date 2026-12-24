@@ -488,8 +488,9 @@ function buildVaEmail(alerts, nowMs) {
     const d = describe(b);
     const levelName = b.type.includes('VAH') ? 'VAH' : 'VAL';
     const volText = b.volRatio != null ? `  放量倍数: ${b.volRatio.toFixed(2)}x (vs 20bar均量)\n` : '';
+    const oiTag = b.oiExchangeCount != null ? ` · ${b.oiExchangeCount}/3所` : '';
     const oiText = b.oiDirection
-      ? `  聚合OI(Binance+OKX+Bybit): ${b.oiDirection === 'up' ? '增加 ⬆' : '减少 ⬇'} (${b.oiPctChange > 0 ? '+' : ''}${b.oiPctChange.toFixed(2)}%)\n`
+      ? `  聚合OI(Binance+OKX+Bybit): ${b.oiDirection === 'up' ? '增加 ⬆' : '减少 ⬇'} (${b.oiPctChange > 0 ? '+' : ''}${b.oiPctChange.toFixed(2)}%${oiTag})\n`
       : '';
     lines.push(
       `• [${a.symbol} | ${a.tf}] ${d.cn}`,
@@ -505,7 +506,8 @@ function buildVaEmail(alerts, nowMs) {
     const d = describe(b);
     const levelName = b.type.includes('VAH') ? 'VAH' : 'VAL';
     const volCell = b.volRatio != null ? `${b.volRatio.toFixed(2)}x` : '-';
-    const oiCell = b.oiDirection != null ? `${b.oiDirection === 'up' ? '增加 ⬆' : '减少 ⬇'} (${b.oiPctChange > 0 ? '+' : ''}${b.oiPctChange.toFixed(2)}%)` : '-';
+    const oiTag = b.oiExchangeCount != null ? ` · ${b.oiExchangeCount}/3所` : '';
+    const oiCell = b.oiDirection != null ? `${b.oiDirection === 'up' ? '增加 ⬆' : '减少 ⬇'} (${b.oiPctChange > 0 ? '+' : ''}${b.oiPctChange.toFixed(2)}%${oiTag})` : '-';
     return `<tr>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;"><b>${escapeHtml(a.symbol)}</b><br><span style="color:#6b7280;font-size:12px;">${escapeHtml(a.tf)}</span></td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;"><span style="color:${d.color};font-weight:bold;">${escapeHtml(d.cn)}</span></td>
@@ -537,29 +539,36 @@ function buildVaEmail(alerts, nowMs) {
   return { subject, text: lines.join('\n'), html };
 }
 
-// Looks up the bar-over-bar % OI change on each exchange independently
-// (oiMaps = { binance, okx, bybit } Maps from fetchAggregatedOi) and
-// averages the available percentages into breakout.oiPctChange /
-// oiDirection. Binance/Bybit are BTC-coin denominated and OKX is
-// USD-denominated, so raw values are never summed - only each exchange's
-// own % change is used, keeping every exchange's vote equal weight.
-// Silently no-ops when no exchange has both buckets (e.g. all OI fetches
-// failed), so OI is purely informational and never blocks an alert.
+// Computes the coin-denominated (BTC) aggregated OI change during the kline
+// [barTimeMs, barTimeMs + stepMs). All three exchange maps (from
+// fetchAggregatedOi) store point-in-time BTC OI snapshots at exact UTC
+// boundaries, so start = exMap.get(barTimeMs) and end = exMap.get(barTimeMs + stepMs).
+// Only exchanges that have both start and end snapshots are included in the
+// summed totals, giving a true size-weighted aggregated OI % change without
+// letting a missing exchange skew the result.
+// Silently no-ops when no exchange has both boundaries, so OI is purely
+// informational and never blocks an alert.
 function attachOiInfo(breakout, oiMaps, barTimeMs, stepMs = 4 * 3600 * 1000) {
   if (!oiMaps || typeof oiMaps !== 'object') return;
-  const prevBarTimeMs = barTimeMs - stepMs;
-  const pctChanges = [];
+  const endBarTimeMs = barTimeMs + stepMs;
+  let totalStart = 0;
+  let totalEnd = 0;
+  let count = 0;
   for (const exMap of [oiMaps.binance, oiMaps.okx, oiMaps.bybit]) {
     if (!(exMap instanceof Map)) continue;
-    const cur = exMap.get(barTimeMs);
-    const prev = exMap.get(prevBarTimeMs);
-    if (cur > 0 && prev > 0) pctChanges.push(((cur - prev) / prev) * 100);
+    const startOi = exMap.get(barTimeMs);
+    const endOi = exMap.get(endBarTimeMs);
+    if (startOi > 0 && endOi > 0) {
+      totalStart += startOi;
+      totalEnd += endOi;
+      count++;
+    }
   }
-  if (pctChanges.length === 0) return;
-  const avgPct = pctChanges.reduce((s, v) => s + v, 0) / pctChanges.length;
-  breakout.oiDirection = avgPct >= 0 ? 'up' : 'down';
-  breakout.oiPctChange = avgPct;
-  breakout.oiExchangeCount = pctChanges.length;
+  if (count === 0 || !(totalStart > 0)) return;
+  const pct = ((totalEnd - totalStart) / totalStart) * 100;
+  breakout.oiDirection = pct >= 0 ? 'up' : 'down';
+  breakout.oiPctChange = pct;
+  breakout.oiExchangeCount = count;
 }
 
 export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshold = VA_DEFAULT_PCT_THRESHOLD, oiMaps = null, tf = '4h') {
