@@ -42,6 +42,7 @@ const FVG_MAX_CATCHUP_MS = {
 
 const VA_MAX_CATCHUP_MS = 14 * 24 * 3600 * 1000;
 const VA_DEFAULT_PCT_THRESHOLD = 3.5;
+const VA_1H_MAX_CATCHUP_MS = 4 * 3600 * 1000; // 1h breakout check: only catch up within the last 4 bars
 const VOLUME_SMA_LEN = 20;
 
 function rowData(row) {
@@ -470,6 +471,7 @@ function detectVolumeVaBreakout(closedKlines, idx, frvpSnap) {
 
 function buildVaEmail(alerts, nowMs) {
   const summaryTags = [...new Set(alerts.map((a) => `${a.symbol} ${a.tf}`))].slice(0, 4).join(', ');
+  const tfLabel = [...new Set(alerts.map((a) => a.tf))].map((x) => x.toUpperCase()).join('/');
   const more = alerts.length > 4 ? ` 等${alerts.length}条` : '';
   const subject = `检测到 ${alerts.length} 个新信号 (${summaryTags}${more})`;
 
@@ -491,7 +493,7 @@ function buildVaEmail(alerts, nowMs) {
       : '';
     lines.push(
       `• [${a.symbol} | ${a.tf}] ${d.cn}`,
-      `  4H K线:   O=${formatPrice(a.kline.open)} C=${formatPrice(a.kline.close)} (${b.pctMove > 0 ? '+' : ''}${b.pctMove.toFixed(2)}%)`,
+      `  ${a.tf.toUpperCase()} K线:   O=${formatPrice(a.kline.open)} C=${formatPrice(a.kline.close)} (${b.pctMove > 0 ? '+' : ''}${b.pctMove.toFixed(2)}%)`,
       `  ${levelName} 水平: ${formatPrice(b.level)} (${formatNzt(a.kline.time)})`,
       volText,
       oiText,
@@ -516,7 +518,7 @@ function buildVaEmail(alerts, nowMs) {
   }).join('');
 
   const html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111827;max-width:760px;">
-    <h2 style="margin:0 0 8px;">[FRVP 4H Value Area 突破信号] 发现 ${alerts.length} 个新信号</h2>
+    <h2 style="margin:0 0 8px;">[FRVP ${escapeHtml(tfLabel)} Value Area 突破信号] 发现 ${alerts.length} 个新信号</h2>
     <p style="margin:0 0 14px;color:#4b5563;font-size:14px;">触发模式: <b>定时自动检测 (Appwrite Function)</b> · 检测时间: ${escapeHtml(formatNzt(nowMs))}</p>
     <table style="border-collapse:collapse;width:100%;font-size:13px;border:1px solid #e5e7eb;">
       <thead><tr style="background:#f9fafb;text-align:left;">
@@ -535,19 +537,19 @@ function buildVaEmail(alerts, nowMs) {
   return { subject, text: lines.join('\n'), html };
 }
 
-// Looks up the 4h-bar-over-bar % OI change on each exchange independently
-// (oiMaps4h = { binance, okx, bybit } Maps from fetchAggregatedOi4h) and
+// Looks up the bar-over-bar % OI change on each exchange independently
+// (oiMaps = { binance, okx, bybit } Maps from fetchAggregatedOi) and
 // averages the available percentages into breakout.oiPctChange /
 // oiDirection. Binance/Bybit are BTC-coin denominated and OKX is
 // USD-denominated, so raw values are never summed - only each exchange's
 // own % change is used, keeping every exchange's vote equal weight.
 // Silently no-ops when no exchange has both buckets (e.g. all OI fetches
 // failed), so OI is purely informational and never blocks an alert.
-function attachOiInfo(breakout, oiMaps4h, barTimeMs) {
-  if (!oiMaps4h || typeof oiMaps4h !== 'object') return;
-  const prevBarTimeMs = barTimeMs - 4 * 3600 * 1000;
+function attachOiInfo(breakout, oiMaps, barTimeMs, stepMs = 4 * 3600 * 1000) {
+  if (!oiMaps || typeof oiMaps !== 'object') return;
+  const prevBarTimeMs = barTimeMs - stepMs;
   const pctChanges = [];
-  for (const exMap of [oiMaps4h.binance, oiMaps4h.okx, oiMaps4h.bybit]) {
+  for (const exMap of [oiMaps.binance, oiMaps.okx, oiMaps.bybit]) {
     if (!(exMap instanceof Map)) continue;
     const cur = exMap.get(barTimeMs);
     const prev = exMap.get(prevBarTimeMs);
@@ -560,22 +562,23 @@ function attachOiInfo(breakout, oiMaps4h, barTimeMs) {
   breakout.oiExchangeCount = pctChanges.length;
 }
 
-export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshold = VA_DEFAULT_PCT_THRESHOLD, oiMap4h = null) {
+export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshold = VA_DEFAULT_PCT_THRESHOLD, oiMaps = null, tf = '4h') {
   const nowMs = Date.now();
   const stateMap = await loadStateMap(tablesDB, 'va_state:');
   const pendingAlerts = [];
   const seedUpdates = [];
   const baselineUpdates = [];
+  const catchupMs = tf === '1h' ? VA_1H_MAX_CATCHUP_MS : VA_MAX_CATCHUP_MS;
 
   for (const [symbolId, tfObj] of Object.entries(klineMap)) {
-    const raw4h = tfObj['4h'];
-    if (!raw4h) continue;
-    const closedKlines = getClosedKlines(raw4h, '4h', nowMs);
+    const rawBars = tfObj[tf];
+    if (!rawBars) continue;
+    const closedKlines = getClosedKlines(rawBars, tf, nowMs);
     if (closedKlines.length < 1) continue;
 
     const latestIdx = closedKlines.length - 1;
     const latestClosed = closedKlines[latestIdx];
-    const stateKey = `va_state:${symbolId}:4h`;
+    const stateKey = `va_state:${symbolId}:${tf}`;
     const existing = stateMap.get(stateKey);
     const latestClosedBarTime = latestClosed.time;
 
@@ -586,23 +589,23 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
     }
 
     const baselineTime = Number(existing) || 0;
-    const minAllowedTime = Math.max(baselineTime, nowMs - VA_MAX_CATCHUP_MS);
+    const minAllowedTime = Math.max(baselineTime, nowMs - catchupMs);
     if (latestClosedBarTime > minAllowedTime) {
       const frvpSnaps = computeAllBarsFRVP(closedKlines, {
         swingSize: FRVP_DEFAULT_SWING_SIZE,
         rowSize: FRVP_DEFAULT_ROW_SIZE,
         valueAreaPct: FRVP_DEFAULT_VA_PCT,
-        lowerKlines: Array.isArray(tfObj['1h']) ? tfObj['1h'].filter((b) => b.time + 3600000 <= nowMs) : null,
+        lowerKlines: tf === '4h' && Array.isArray(tfObj['1h']) ? tfObj['1h'].filter((b) => b.time + 3600000 <= nowMs) : null,
       });
       const frvpSnap = frvpSnaps.find((s) => s.time === latestClosedBarTime) || frvpSnaps[frvpSnaps.length - 1];
       for (const b of [detectVaBreakout(latestClosed, frvpSnap, pctThreshold), detectVolumeVaBreakout(closedKlines, latestIdx, frvpSnap)]) {
         if (!b) continue;
-        if (symbolId === 'BTC' && oiMap4h) {
-          attachOiInfo(b, oiMap4h, latestClosedBarTime);
+        if (symbolId === 'BTC' && oiMaps) {
+          attachOiInfo(b, oiMaps, latestClosedBarTime, tf === '1h' ? 3600 * 1000 : 4 * 3600 * 1000);
         }
-        const key = `va:${symbolId}:4h:${b.type}:${latestClosedBarTime}:${Math.round(b.level * 100)}`;
+        const key = `va:${symbolId}:${tf}:${b.type}:${latestClosedBarTime}:${Math.round(b.level * 100)}`;
         if (!(await hasAlertSent(tablesDB, key))) {
-          pendingAlerts.push({ symbol: symbolId, tf: '4h', kline: latestClosed, breakout: b, key });
+          pendingAlerts.push({ symbol: symbolId, tf, kline: latestClosed, breakout: b, key });
         }
       }
     }
@@ -613,7 +616,7 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
 
   if (pendingAlerts.length === 0) {
     await upsertStateRows(tablesDB, baselineUpdates, nowMs);
-    log('[va-check] No new VA breakout signals.');
+    log(`[va-check] No new ${tf} VA breakout signals.`);
     return { sent: 0 };
   }
 

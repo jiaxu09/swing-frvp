@@ -1,7 +1,7 @@
 import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
 import { createRequire } from 'module';
-import { fetchSymbolKlines, fetchRecentDailyWeekly, fetchAggregatedOi4h } from './fetch_klines.js';
+import { fetchSymbolKlines, fetchRecentDailyWeekly, fetchAggregatedOi4h, fetchAggregatedOi } from './fetch_klines.js';
 import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, checkVaCompressionAlerts, checkDailyDigestAlerts, getClosedKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
 
 const DB_ID = 'frvp';
@@ -245,6 +245,19 @@ export default async ({ req, res, log, error }) => {
     } else {
       // 1h liquidity trap alerts disabled per user request; checkTrapAlerts({only1h:true}) is now a no-op, so skip it.
       try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit, { tfs: ['1h'] }); } catch (e) { emit(`[frvp-state] ERROR ${describeErr(e)}`); results.frvpState = { error: describeErr(e) }; }
+    }
+
+    // 1h VA breakout alerts (2% threshold). Runs every invocation so each newly
+    // closed 1h bar is checked promptly (1h-only mode in particular).
+    {
+      let btcOiMaps1h = null;
+      try {
+        btcOiMaps1h = await fetchAggregatedOi('BTC', '1h', 30);
+        emit(`[va1h] Aggregated BTC OI buckets fetched: binance=${btcOiMaps1h.binance.size} okx=${btcOiMaps1h.okx.size} bybit=${btcOiMaps1h.bybit.size}`);
+      } catch (e) {
+        emit(`[va1h] WARNING aggregated OI fetch failed (alerts still proceed without OI tag): ${describeErr(e)}`);
+      }
+      try { results.va1h = await checkVaBreakoutAlerts(tablesDB, klineMap, emit, 2, btcOiMaps1h, '1h'); } catch (e) { emit(`[va1h] ERROR ${describeErr(e)}`); results.va1h = { error: describeErr(e) }; }
     }
 
     // Daily digest: runs once/day at UTC 00:10 via a dedicated Appwrite schedule that calls
