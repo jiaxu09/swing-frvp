@@ -1,7 +1,7 @@
 import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
 import { createRequire } from 'module';
-import { fetchSymbolKlines, fetchRecentDailyWeekly } from './fetch_klines.js';
+import { fetchSymbolKlines, fetchRecentDailyWeekly, fetchAggregatedOi4h } from './fetch_klines.js';
 import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, checkVaCompressionAlerts, checkDailyDigestAlerts, getClosedKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
 
 const DB_ID = 'frvp';
@@ -221,7 +221,14 @@ export default async ({ req, res, log, error }) => {
       }
       try { results.trap = await checkTrapAlerts(tablesDB, klineMap, emit, { only1h: false }); } catch (e) { emit(`[trap] ERROR ${describeErr(e)}`); results.trap = { error: describeErr(e) }; }
       try { results.fvg = await checkFvgAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[fvg] ERROR ${describeErr(e)}`); results.fvg = { error: describeErr(e) }; }
-      try { results.va = await checkVaBreakoutAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[va] ERROR ${describeErr(e)}`); results.va = { error: describeErr(e) }; }
+      let btcOiMaps4h = null;
+      try {
+        btcOiMaps4h = await fetchAggregatedOi4h('BTC', 30);
+        emit(`[va] Aggregated BTC OI buckets fetched: binance=${btcOiMaps4h.binance.size} okx=${btcOiMaps4h.okx.size} bybit=${btcOiMaps4h.bybit.size}`);
+      } catch (e) {
+        emit(`[va] WARNING aggregated OI fetch failed (alerts still proceed without OI tag): ${describeErr(e)}`);
+      }
+      try { results.va = await checkVaBreakoutAlerts(tablesDB, klineMap, emit, undefined, btcOiMaps4h); } catch (e) { emit(`[va] ERROR ${describeErr(e)}`); results.va = { error: describeErr(e) }; }
       try { results.vaTrue = await checkVaTrueBreakoutAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[va-true] ERROR ${describeErr(e)}`); results.vaTrue = { error: describeErr(e) }; }
       try { results.vaComp = await checkVaCompressionAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[va-comp] ERROR ${describeErr(e)}`); results.vaComp = { error: describeErr(e) }; }
       try { results.frvpState = await checkFrvpStateAlerts(tablesDB, klineMap, emit); } catch (e) { emit(`[frvp-state] ERROR ${describeErr(e)}`); results.frvpState = { error: describeErr(e) }; }

@@ -486,11 +486,15 @@ function buildVaEmail(alerts, nowMs) {
     const d = describe(b);
     const levelName = b.type.includes('VAH') ? 'VAH' : 'VAL';
     const volText = b.volRatio != null ? `  放量倍数: ${b.volRatio.toFixed(2)}x (vs 20bar均量)\n` : '';
+    const oiText = b.oiDirection
+      ? `  聚合OI(Binance+OKX+Bybit): ${b.oiDirection === 'up' ? '增加 ⬆' : '减少 ⬇'} (${b.oiPctChange > 0 ? '+' : ''}${b.oiPctChange.toFixed(2)}%)\n`
+      : '';
     lines.push(
       `• [${a.symbol} | ${a.tf}] ${d.cn}`,
       `  4H K线:   O=${formatPrice(a.kline.open)} C=${formatPrice(a.kline.close)} (${b.pctMove > 0 ? '+' : ''}${b.pctMove.toFixed(2)}%)`,
       `  ${levelName} 水平: ${formatPrice(b.level)} (${formatNzt(a.kline.time)})`,
       volText,
+      oiText,
     );
   }
 
@@ -499,12 +503,14 @@ function buildVaEmail(alerts, nowMs) {
     const d = describe(b);
     const levelName = b.type.includes('VAH') ? 'VAH' : 'VAL';
     const volCell = b.volRatio != null ? `${b.volRatio.toFixed(2)}x` : '-';
+    const oiCell = b.oiDirection != null ? `${b.oiDirection === 'up' ? '增加 ⬆' : '减少 ⬇'} (${b.oiPctChange > 0 ? '+' : ''}${b.oiPctChange.toFixed(2)}%)` : '-';
     return `<tr>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;"><b>${escapeHtml(a.symbol)}</b><br><span style="color:#6b7280;font-size:12px;">${escapeHtml(a.tf)}</span></td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;"><span style="color:${d.color};font-weight:bold;">${escapeHtml(d.cn)}</span></td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;"><span style="color:${d.color};font-weight:bold;">${b.pctMove > 0 ? '+' : ''}${b.pctMove.toFixed(2)}%</span></td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">${levelName} = ${escapeHtml(formatPrice(b.level))}</td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">${escapeHtml(volCell)}</td>
+      <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">${escapeHtml(oiCell)}</td>
       <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;"><b>${escapeHtml(formatPrice(a.kline.close))}</b><br><span style="color:#6b7280;font-size:12px;">${escapeHtml(formatNzt(a.kline.time))}</span></td>
     </tr>`;
   }).join('');
@@ -519,6 +525,7 @@ function buildVaEmail(alerts, nowMs) {
         <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">涨跌幅</th>
         <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">突破水平</th>
         <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">量能</th>
+        <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">聚合OI</th>
         <th style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">收盘价</th>
       </tr></thead>
       <tbody>${rowsHtml}</tbody>
@@ -528,7 +535,32 @@ function buildVaEmail(alerts, nowMs) {
   return { subject, text: lines.join('\n'), html };
 }
 
-export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshold = VA_DEFAULT_PCT_THRESHOLD) {
+// Looks up the 4h-bar-over-bar % OI change on each exchange independently
+// (oiMaps4h = { binance, okx, bybit } Maps from fetchAggregatedOi4h) and
+// averages the available percentages into breakout.oiPctChange /
+// oiDirection. Binance/Bybit are BTC-coin denominated and OKX is
+// USD-denominated, so raw values are never summed - only each exchange's
+// own % change is used, keeping every exchange's vote equal weight.
+// Silently no-ops when no exchange has both buckets (e.g. all OI fetches
+// failed), so OI is purely informational and never blocks an alert.
+function attachOiInfo(breakout, oiMaps4h, barTimeMs) {
+  if (!oiMaps4h || typeof oiMaps4h !== 'object') return;
+  const prevBarTimeMs = barTimeMs - 4 * 3600 * 1000;
+  const pctChanges = [];
+  for (const exMap of [oiMaps4h.binance, oiMaps4h.okx, oiMaps4h.bybit]) {
+    if (!(exMap instanceof Map)) continue;
+    const cur = exMap.get(barTimeMs);
+    const prev = exMap.get(prevBarTimeMs);
+    if (cur > 0 && prev > 0) pctChanges.push(((cur - prev) / prev) * 100);
+  }
+  if (pctChanges.length === 0) return;
+  const avgPct = pctChanges.reduce((s, v) => s + v, 0) / pctChanges.length;
+  breakout.oiDirection = avgPct >= 0 ? 'up' : 'down';
+  breakout.oiPctChange = avgPct;
+  breakout.oiExchangeCount = pctChanges.length;
+}
+
+export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshold = VA_DEFAULT_PCT_THRESHOLD, oiMap4h = null) {
   const nowMs = Date.now();
   const stateMap = await loadStateMap(tablesDB, 'va_state:');
   const pendingAlerts = [];
@@ -565,6 +597,9 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
       const frvpSnap = frvpSnaps.find((s) => s.time === latestClosedBarTime) || frvpSnaps[frvpSnaps.length - 1];
       for (const b of [detectVaBreakout(latestClosed, frvpSnap, pctThreshold), detectVolumeVaBreakout(closedKlines, latestIdx, frvpSnap)]) {
         if (!b) continue;
+        if (symbolId === 'BTC' && oiMap4h) {
+          attachOiInfo(b, oiMap4h, latestClosedBarTime);
+        }
         const key = `va:${symbolId}:4h:${b.type}:${latestClosedBarTime}:${Math.round(b.level * 100)}`;
         if (!(await hasAlertSent(tablesDB, key))) {
           pendingAlerts.push({ symbol: symbolId, tf: '4h', kline: latestClosed, breakout: b, key });

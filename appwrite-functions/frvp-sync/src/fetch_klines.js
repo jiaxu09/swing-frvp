@@ -257,3 +257,76 @@ export async function fetchRecentDailyWeekly(entry) {
   else if (entry.source === 'yahoo') d1 = await yahooTo1d(entry.symbol, '3mo');
   return { '1d': d1, '1w': aggregateWeekly(d1) };
 }
+
+
+// ---- Aggregated BTC Open Interest (Binance + OKX + Bybit, summed) ----
+// Only used for BTC VA breakout alerts to show whether aggregated OI is
+// rising or falling alongside a breakout. Best-effort: each exchange call is
+// isolated with try/catch so one exchange failing doesn't break the others.
+function bucket4h(ms) {
+  return Math.floor(ms / MS_PER_4H) * MS_PER_4H;
+}
+
+async function fetchBinanceOiHist(symbol, limit) {
+  const qs = new URLSearchParams({ symbol, period: '4h', limit: String(limit) });
+  const rows = await httpGetJson(`https://fapi.binance.com/futures/data/openInterestHist?${qs.toString()}`);
+  if (!Array.isArray(rows)) return new Map();
+  const out = new Map();
+  for (const r of rows) {
+    const ts = Number(r.timestamp);
+    const oi = Number(r.sumOpenInterest);
+    if (!Number.isFinite(ts) || !Number.isFinite(oi)) continue;
+    out.set(bucket4h(ts), oi);
+  }
+  return out;
+}
+
+async function fetchOkxOiHist(ccy, limit) {
+  const qs = new URLSearchParams({ ccy, period: '1H' });
+  const payload = await httpGetJson(`https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume?${qs.toString()}`);
+  const rows = Array.isArray(payload?.data) ? payload.data.slice(0, limit * 4) : [];
+  const latestTsByBucket = new Map();
+  const out = new Map();
+  for (const r of rows) {
+    const ts = Number(r[0]);
+    const oiCcy = Number(r[2] ?? r[1]);
+    if (!Number.isFinite(ts) || !Number.isFinite(oiCcy)) continue;
+    const b = bucket4h(ts);
+    const prevTs = latestTsByBucket.get(b);
+    if (prevTs == null || ts > prevTs) {
+      latestTsByBucket.set(b, ts);
+      out.set(b, oiCcy);
+    }
+  }
+  return out;
+}
+
+async function fetchBybitOiHist(symbol, limit) {
+  const qs = new URLSearchParams({ category: 'linear', symbol, intervalTime: '4h', limit: String(limit) });
+  const payload = await httpGetJson(`https://api.bybit.com/v5/market/open-interest?${qs.toString()}`);
+  const rows = Array.isArray(payload?.result?.list) ? payload.result.list : [];
+  const out = new Map();
+  for (const r of rows) {
+    const ts = Number(r.timestamp);
+    const oi = Number(r.openInterest);
+    if (!Number.isFinite(ts) || !Number.isFinite(oi)) continue;
+    out.set(bucket4h(ts), oi);
+  }
+  return out;
+}
+
+// Returns { binance: Map, okx: Map, bybit: Map } of
+// Map<bucketStartMs4h, oiValue> for whichever of Binance/OKX/Bybit
+// succeeded (a failed exchange yields an empty Map, never throws). Values
+// are NOT unit-comparable across exchanges (Binance/Bybit are BTC-coin
+// denominated, OKX is USD-denominated) - callers must compare each
+// exchange's own series over time (% change), never sum the raw numbers
+// together.
+export async function fetchAggregatedOi4h(baseAsset = 'BTC', limit = 30) {
+  const [binance, okx, bybit] = await Promise.all([
+    fetchBinanceOiHist(`${baseAsset}USDT`, limit).catch(() => new Map()),
+    fetchOkxOiHist(baseAsset, limit).catch(() => new Map()),
+    fetchBybitOiHist(`${baseAsset}USDT`, limit).catch(() => new Map()),
+  ]);
+  return { binance, okx, bybit };
+}
