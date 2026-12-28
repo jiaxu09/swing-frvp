@@ -15,6 +15,7 @@ const {
 const DB_ID = 'frvp';
 
 const TF_STEP_MS = {
+  '15m': 15 * 60 * 1000,
   '1h': 3600 * 1000,
   '4h': 4 * 3600 * 1000,
   '1d': 24 * 3600 * 1000,
@@ -604,7 +605,7 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
         swingSize: FRVP_DEFAULT_SWING_SIZE,
         rowSize: FRVP_DEFAULT_ROW_SIZE,
         valueAreaPct: FRVP_DEFAULT_VA_PCT,
-        lowerKlines: tf === '4h' && Array.isArray(tfObj['1h']) ? tfObj['1h'].filter((b) => b.time + 3600000 <= nowMs) : null,
+        lowerKlines: getFrvpLowerKlines(tfObj, tf, nowMs),
       });
       const frvpSnap = frvpSnaps.find((s) => s.time === latestClosedBarTime) || frvpSnaps[frvpSnaps.length - 1];
       for (const b of [detectVaBreakout(latestClosed, frvpSnap, pctThreshold), detectVolumeVaBreakout(closedKlines, latestIdx, frvpSnap)]) {
@@ -660,6 +661,18 @@ export async function checkVaBreakoutAlerts(tablesDB, klineMap, log, pctThreshol
 
 const { computeSwingFRVP: _computeSwingFRVP } = require('./frvp.cjs');
 export const FRVP_LOWER_TF = { '1h': null, '4h': '1h', '1d': '4h', '1w': '1d' };
+
+// Prefer 15m intrabar klines for 4h FRVP when available (BTC), else fall back to FRVP_LOWER_TF.
+export function getFrvpLowerKlines(tfObj, tf, nowMs) {
+  if (tf === '4h' && Array.isArray(tfObj?.['15m']) && tfObj['15m'].length > 0) {
+    const k15m = getClosedKlines(tfObj['15m'], '15m', nowMs);
+    if (k15m.length > 0) return k15m;
+  }
+  const lowerTf = FRVP_LOWER_TF[tf];
+  if (!lowerTf || !Array.isArray(tfObj?.[lowerTf])) return null;
+  const bars = getClosedKlines(tfObj[lowerTf], lowerTf, nowMs);
+  return bars.length > 0 ? bars : null;
+}
 const ZONE_LABEL = { ABOVE: '价格 > VAH', INSIDE: '价格在 VA 内', BELOW: '价格 < VAL' };
 const ZONE_EMOJI = { ABOVE: '🟢', INSIDE: '🟡', BELOW: '🔴' };
 
@@ -694,9 +707,7 @@ export async function checkFrvpStateAlerts(tablesDB, klineMap, log, { tfs = ['1h
       if (!Array.isArray(raw) || raw.length < 60) continue;
       const closed = getClosedKlines(raw, tf, nowMs);
       if (closed.length < 60) continue;
-      const lowerTf = FRVP_LOWER_TF[tf];
-      const lower = lowerTf && Array.isArray(tfObj[lowerTf])
-        ? getClosedKlines(tfObj[lowerTf], lowerTf, nowMs) : null;
+      const lower = getFrvpLowerKlines(tfObj, tf, nowMs);
       let f;
       try {
         f = _computeSwingFRVP(closed, {
@@ -785,9 +796,7 @@ export async function checkDailyDigestAlerts(tablesDB, klineMap, log, { tfs = ['
       if (!Array.isArray(raw) || raw.length < 60) continue;
       const closed = getClosedKlines(raw, tf, nowMs);
       if (closed.length < 60) continue;
-      const lowerTf = FRVP_LOWER_TF[tf];
-      const lower = lowerTf && Array.isArray(tfObj[lowerTf])
-        ? getClosedKlines(tfObj[lowerTf], lowerTf, nowMs) : null;
+      const lower = getFrvpLowerKlines(tfObj, tf, nowMs);
       let f;
       try {
         f = _computeSwingFRVP(closed, {
@@ -970,14 +979,12 @@ export async function checkVaTrueBreakoutAlerts(tablesDB, klineMap, log) {
     if (!Array.isArray(raw)) continue;
     const k = getClosedKlines(raw, '4h', nowMs);
     if (k.length < 62) continue;
-    const lower1h = Array.isArray(klineMap[symbolId]?.['1h'])
-      ? getClosedKlines(klineMap[symbolId]['1h'], '1h', nowMs)
-      : null;
+    const lower = getFrvpLowerKlines(klineMap[symbolId], '4h', nowMs);
     const s = computeAllBarsFRVP(k, {
       swingSize: FRVP_DEFAULT_SWING_SIZE,
       rowSize: FRVP_DEFAULT_ROW_SIZE,
       valueAreaPct: FRVP_DEFAULT_VA_PCT,
-      lowerKlines: lower1h && lower1h.length ? lower1h : undefined,
+      lowerKlines: lower || undefined,
     });
     const scanStart = Math.max(61, k.length - 3);
     for (let i = scanStart; i < k.length; i++) {
@@ -1085,15 +1092,13 @@ export async function checkVaCompressionAlerts(tablesDB, klineMap, log) {
     const closed = getClosedKlines(raw, '4h', nowMs);
     if (closed.length < 120) continue;
 
-    const lower1h = Array.isArray(tfObj?.['1h'])
-      ? getClosedKlines(tfObj['1h'], '1h', nowMs)
-      : null;
+    const lower = getFrvpLowerKlines(tfObj, '4h', nowMs);
 
     const snaps = computeAllBarsFRVP(closed, {
       swingSize: FRVP_DEFAULT_SWING_SIZE,
       rowSize: FRVP_DEFAULT_ROW_SIZE,
       valueAreaPct: FRVP_DEFAULT_VA_PCT,
-      lowerKlines: lower1h && lower1h.length ? lower1h : undefined,
+      lowerKlines: lower || undefined,
     });
 
     const valid = [];

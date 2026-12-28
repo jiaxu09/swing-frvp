@@ -210,19 +210,27 @@ export async function fetchSymbolKlines(entry, { months = 12, only1h = false } =
   const todayUtcMs = Math.floor(nowMs / MS_PER_DAY) * MS_PER_DAY;
   const startMs = todayUtcMs - months * 30 * MS_PER_DAY;
   const start1hMs = todayUtcMs - 120 * MS_PER_DAY;
+  const start15mMs = todayUtcMs - 45 * MS_PER_DAY;
   const result = {};
 
   if (entry.source === 'binance') {
     if (only1h) {
-      result['1h'] = await fetchBinanceInterval(entry.symbol, '1h', start1hMs, nowMs);
+      const [k15m, k1h] = await Promise.all([
+        fetchBinanceInterval(entry.symbol, '15m', start15mMs, nowMs).catch(() => []),
+        fetchBinanceInterval(entry.symbol, '1h', start1hMs, nowMs),
+      ]);
+      if (k15m.length > 0) result['15m'] = k15m;
+      result['1h'] = k1h;
       return result;
     }
     const start1wMs = todayUtcMs - TARGET_WEEKLY_BARS * 7 * MS_PER_DAY;
-    const [k1h, k4h, k1dFull] = await Promise.all([
+    const [k15m, k1h, k4h, k1dFull] = await Promise.all([
+      fetchBinanceInterval(entry.symbol, '15m', start15mMs, nowMs).catch(() => []),
       fetchBinanceInterval(entry.symbol, '1h', start1hMs, nowMs),
       fetchBinanceInterval(entry.symbol, '4h', startMs, nowMs),
       fetchBinanceInterval(entry.symbol, '1d', start1wMs, nowMs),
     ]);
+    if (k15m.length > 0) result['15m'] = k15m;
     result['1h'] = k1h;
     result['4h'] = k4h;
     result['1d'] = k1dFull.filter((b) => b.time >= startMs);

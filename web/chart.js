@@ -82,7 +82,8 @@ const state = {
   cryptoNewsUpdatedAt: null,
   trendlines: {},   // { "4h": {upper, lower, pivots}, ... }
   traps: {},        // { "4h": [...], "1d": [...], "1w": [...] }
-  klines1h: null,    // cached 1h klines fetched from Binance for the 1h FRVP
+  klines1h: null,    // cached 1h klines for 1h FRVP / 4h fallback
+  klines15m: null,   // cached 15m klines (BTC only) for higher-precision 4h FRVP
   frvp: {},         // { "4h": {...}, "1d": {...}, "1w": {...} }
   displayTf: "4h",
   chart: null,
@@ -165,7 +166,7 @@ function bootCacheSet(key, val) {
     } catch (_) { /* give up silently */ }
   }
 }
-const KLINE_STEP_MS = { "1h": 3600000, "4h": 14400000, "1d": 86400000, "1w": 604800000 };
+const KLINE_STEP_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000, "1d": 86400000, "1w": 604800000 };
 // Storage files omit close_time to save bandwidth; rebuild it client-side.
 function restoreCloseTime(bars, tf) {
   if (!Array.isArray(bars)) return bars;
@@ -222,7 +223,7 @@ function updateHeaderTitle() {
 }
 
 function lowerKlinesFor(tf) {
-  if (tf === "4h") return state.klines1h || null;
+  if (tf === "4h") return state.klines15m || state.klines1h || null;
   if (tf === "1d") return state.klines["4h"] || null;
   if (tf === "1w") return state.klines["1d"] || null;
   return null;
@@ -231,17 +232,17 @@ function lowerKlinesFor(tf) {
 async function loadKlines(symbolId, { useCache = false } = {}) {
   const cached = useCache ? bootCacheGet("klines:" + symbolId) : null;
   let fetched;
-  if (cached && cached["4h"] && cached["1d"] && cached["1w"]) {
+  if (cached && cached["4h"] && cached["1d"] && cached["1w"] && (symbolId !== "BTC" || Array.isArray(cached["15m"]))) {
     fetched = cached;
     state.usedBootCache = true;
   } else {
-    const tfs = [...TIMEFRAMES, "1h"];
+    const tfs = symbolId === "BTC" ? [...TIMEFRAMES, "1h", "15m"] : [...TIMEFRAMES, "1h"];
     const results = await Promise.all(tfs.map((tf) => {
       const p = fetchJsonWithFallback(
         appwriteStorageUrl(`${symbolId}_${tf}`),
         `../data/${encodeURIComponent(symbolId)}/klines_${encodeURIComponent(tf)}.json`
       );
-      return tf === "1h" ? p.catch(() => null) : p;
+      return (tf === "1h" || tf === "15m") ? p.catch(() => null) : p;
     }));
     fetched = {};
     tfs.forEach((tf, i) => { fetched[tf] = results[i]; });
@@ -251,6 +252,8 @@ async function loadKlines(symbolId, { useCache = false } = {}) {
   const k1h = restoreCloseTime(fetched["1h"], "1h");
   state.klines1h = Array.isArray(k1h) && k1h.length > 0 ? k1h : null;
   state.klines["1h"] = state.klines1h;
+  const k15m = symbolId === "BTC" ? restoreCloseTime(fetched["15m"], "15m") : null;
+  state.klines15m = Array.isArray(k15m) && k15m.length > 0 ? k15m : null;
 
   if (isFrvpEnabledSymbol(symbolId)) {
     // Always compute FRVP locally from klines. The precomputed frvp_*.json
@@ -1227,6 +1230,7 @@ async function switchSymbol(symbolId) {
   state.replay.pickMode = false;
   if (state.symbolId !== symbolId) {
     state.klines1h = null;
+    state.klines15m = null;
   }
   state.symbolId = symbolId;
   state.livePrice = null;

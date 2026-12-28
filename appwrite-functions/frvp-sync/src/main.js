@@ -3,7 +3,7 @@ import { InputFile } from 'node-appwrite/file';
 import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { fetchSymbolKlines, fetchRecentDailyWeekly, fetchAggregatedOi4h, fetchAggregatedOi } from './fetch_klines.js';
-import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, checkVaCompressionAlerts, checkDailyDigestAlerts, getClosedKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
+import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, checkVaCompressionAlerts, checkDailyDigestAlerts, getClosedKlines, getFrvpLowerKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
 
 const DB_ID = 'frvp';
 const BUCKET_ID = 'chart_data';
@@ -396,11 +396,9 @@ export default async ({ req, res, log, error }) => {
       for (const [symId, tfData] of Object.entries(klineMap)) {
         for (const [tf, bars] of Object.entries(tfData || {})) {
           if (!Array.isArray(bars) || bars.length === 0) continue;
+          if (!(tf in FRVP_LOWER_TF)) continue;
           if ((tf === '1d' && !allowUpload1d) || (tf === '1w' && !allowUpload1w)) continue;
-          const lowerTf = FRVP_LOWER_TF[tf];
-          const lowerBars = lowerTf && Array.isArray(tfData?.[lowerTf])
-            ? getClosedKlines(tfData[lowerTf], lowerTf, snapNow)
-            : null;
+          const lowerBars = getFrvpLowerKlines(tfData, tf, snapNow);
           try { count += await uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, snapNow, uploadState); }
           catch (e) {
             if (tf === '1d') uploadState.failed1d = true;
