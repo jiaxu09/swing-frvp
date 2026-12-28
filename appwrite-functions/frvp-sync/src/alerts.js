@@ -219,8 +219,8 @@ export async function checkTrapAlerts(tablesDB, klineMap, log, { only1h = false 
   const baselineUpdates = [];
 
   for (const [symbolId, tfObj] of Object.entries(klineMap)) {
-    // 1h liquidity trap (诱多/诱空) signals disabled per user request; keep 4h/1d/1w.
-    const tfs = (only1h ? ['1h'] : Object.keys(tfObj)).filter((tf) => tf !== '1h');
+    // 1h liquidity trap (诱多/诱空) signals disabled per user request; keep 4h/1d/1w only (skip 15m intrabar feed).
+    const tfs = (only1h ? ['1h'] : Object.keys(tfObj)).filter((tf) => tf !== '1h' && TRAP_PARAMS[tf] && TRAP_MAX_CATCHUP_MS[tf]);
     for (const tf of tfs) {
       const rawKlines = tfObj[tf];
       if (!rawKlines) continue;
