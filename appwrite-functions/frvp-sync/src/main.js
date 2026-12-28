@@ -1,5 +1,6 @@
 import { Client, TablesDB, Storage, Query } from 'node-appwrite';
 import { InputFile } from 'node-appwrite/file';
+import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { fetchSymbolKlines, fetchRecentDailyWeekly, fetchAggregatedOi4h, fetchAggregatedOi } from './fetch_klines.js';
 import { checkTrapAlerts, checkFvgAlerts, checkVaBreakoutAlerts, checkFrvpStateAlerts, checkFvgLiveAlerts, checkFvgRetraceAlerts, checkVaTrueBreakoutAlerts, checkVaCompressionAlerts, checkDailyDigestAlerts, getClosedKlines, FRVP_LOWER_TF, describeErr } from './alerts.js';
@@ -10,9 +11,47 @@ const require = createRequire(import.meta.url);
 const { computeAllBarsFRVP } = require('./frvp.cjs');
 
 const r6 = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 1e6) / 1e6);
+const UPLOAD_HASH_KEY = 'chart_upload_hashes';
+const contentHash = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 16);
+
+async function loadUploadHashes(tablesDB) {
+  try {
+    const page = await tablesDB.listRows({
+      databaseId: DB_ID,
+      tableId: 'alert_state',
+      queries: [Query.equal('state_key', UPLOAD_HASH_KEY), Query.limit(1)],
+      total: false,
+    });
+    const st = rowData((page.rows || [])[0]);
+    if (st && typeof st.value === 'string' && st.value.trim()) {
+      const parsed = JSON.parse(st.value);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch (_) {
+    // Missing/corrupt hash state simply forces a fresh upload.
+  }
+  return {};
+}
+
+async function saveUploadHashes(tablesDB, hashes, log) {
+  try {
+    await tablesDB.upsertRows({
+      databaseId: DB_ID,
+      tableId: 'alert_state',
+      rows: [{
+        $id: UPLOAD_HASH_KEY,
+        state_key: UPLOAD_HASH_KEY,
+        value: JSON.stringify(hashes),
+        updated_at: Date.now(),
+      }],
+    });
+  } catch (e) {
+    log(`[upload] hash save failed: ${describeErr(e)}`);
+  }
+}
 
 // Per-bar FRVP snapshots for backtesting -> Storage file frvp_{symbol}_{tf}.json
-async function uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, now) {
+async function uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, now, uploadState) {
   const snaps = computeAllBarsFRVP(bars, lowerBars && lowerBars.length ? { lowerKlines: lowerBars } : {}).map((s) => {
     // 1w bar close_time from aggregateWeekly is the last daily bar's close_time; use full Monday..Sunday end.
     const closeMs = tf === '1w' ? s.time + 7 * 24 * 3600 * 1000 - 1 : s.close_time;
@@ -28,6 +67,13 @@ async function uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, now) {
     };
   });
   const fileId = `frvp_${symId}_${tf}`;
+  const buf = Buffer.from(JSON.stringify(snaps), 'utf8');
+  const hash = contentHash(buf);
+  if (!uploadState.force && uploadState.hashes[fileId] === hash) {
+    uploadState.skippedFiles += 1;
+    uploadState.skippedBytes += buf.length;
+    return 0;
+  }
   try {
     await storage.deleteFile({ bucketId: BUCKET_ID, fileId });
   } catch (err) {
@@ -36,8 +82,12 @@ async function uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, now) {
   await storage.createFile({
     bucketId: BUCKET_ID,
     fileId,
-    file: InputFile.fromBuffer(Buffer.from(JSON.stringify(snaps), 'utf8'), `${fileId}.json`),
+    file: InputFile.fromBuffer(buf, `${fileId}.json`),
   });
+  uploadState.hashes[fileId] = hash;
+  uploadState.dirty = true;
+  uploadState.uploadedFiles += 1;
+  uploadState.uploadedBytes += buf.length;
   return snaps.length;
 }
 const WSCN_CALENDAR_URL = 'https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas';
@@ -47,22 +97,33 @@ function rowData(row) {
   return row.data && typeof row.data === 'object' ? row.data : row;
 }
 
-async function uploadChartJson(storage, fileId, data) {
-  try {
-    await storage.deleteFile({ bucketId: BUCKET_ID, fileId });
-  } catch (err) {
-    if (err?.code !== 404) throw err;
-  }
+async function uploadChartJson(storage, fileId, data, uploadState) {
   // slim payload: drop close_time (client rebuilds it), round volume
   const slim = Array.isArray(data)
     ? data.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: Math.round(Number(b.volume) * 1000) / 1000 }))
     : data;
   const buf = Buffer.from(JSON.stringify(slim), 'utf8');
+  const hash = contentHash(buf);
+  if (!uploadState.force && uploadState.hashes[fileId] === hash) {
+    uploadState.skippedFiles += 1;
+    uploadState.skippedBytes += buf.length;
+    return false;
+  }
+  try {
+    await storage.deleteFile({ bucketId: BUCKET_ID, fileId });
+  } catch (err) {
+    if (err?.code !== 404) throw err;
+  }
   await storage.createFile({
     bucketId: BUCKET_ID,
     fileId,
     file: InputFile.fromBuffer(buf, `${fileId}.json`),
   });
+  uploadState.hashes[fileId] = hash;
+  uploadState.dirty = true;
+  uploadState.uploadedFiles += 1;
+  uploadState.uploadedBytes += buf.length;
+  return true;
 }
 
 async function syncCalendar(tablesDB, log) {
@@ -181,11 +242,37 @@ export default async ({ req, res, log, error }) => {
     }
 
     const isDigest = req.query?.digest === '1' || bodyObj?.digest === true;
+    const forceUpload = req.query?.force === '1' || bodyObj?.force === true;
     const isFull =
       req.query?.full === '1' ||
       bodyObj?.full === true ||
       current4hBucket > last4hBucket ||
       isDigest;
+
+    const nowMs = Date.now();
+    const currentUtcDay = Math.floor(nowMs / 86400000);
+    // 1970-01-01 was Thursday, so +3 days aligns weekly buckets to Monday 00:00 UTC (matching aggregateWeekly).
+    const currentUtcWeek = Math.floor((nowMs + 3 * 86400000) / (7 * 86400000));
+    const uploadState = {
+      hashes: await loadUploadHashes(tablesDB),
+      force: forceUpload,
+      dirty: false,
+      uploadedFiles: 0,
+      skippedFiles: 0,
+      throttledFiles: 0,
+      uploadedBytes: 0,
+      skippedBytes: 0,
+      failed1d: false,
+      failed1w: false,
+    };
+    const shouldUploadTf = (tf) => {
+      if (forceUpload || isDigest) return true;
+      if (tf === '1d') return currentUtcDay > (Number(uploadState.hashes.__last_1d_day) || 0);
+      if (tf === '1w') return currentUtcWeek > (Number(uploadState.hashes.__last_1w_week) || 0);
+      return true;
+    };
+    const allowUpload1d = shouldUploadTf('1d');
+    const allowUpload1w = shouldUploadTf('1w');
 
     const symPage = await tablesDB.listRows({
       databaseId: DB_ID,
@@ -194,19 +281,36 @@ export default async ({ req, res, log, error }) => {
       total: false,
     });
     const symbols = (symPage.rows || []).map(rowData);
-    emit(`[sync] Loaded ${symbols.length} symbols (mode=${isFull ? 'full-4h' : '1h-only'})`);
+    emit(`[sync] Loaded ${symbols.length} symbols (mode=${isFull ? 'full-4h' : '1h-only'}, upload1d=${allowUpload1d}, upload1w=${allowUpload1w}, force=${forceUpload})`);
 
     const klineMap = {};
     for (const sym of symbols) {
       try {
         const tfData = await fetchSymbolKlines(sym, { months: 12, only1h: !isFull });
         klineMap[sym.id] = tfData;
+        const tfLog = [];
         for (const [tf, bars] of Object.entries(tfData)) {
           if (!Array.isArray(bars) || bars.length === 0) continue;
-          await uploadChartJson(storage, `${sym.id}_${tf}`, bars);
+          if ((tf === '1d' && !allowUpload1d) || (tf === '1w' && !allowUpload1w)) {
+            uploadState.throttledFiles += 1;
+            tfLog.push(`${tf}(throttle)`);
+            continue;
+          }
+          try {
+            const uploaded = await uploadChartJson(storage, `${sym.id}_${tf}`, bars, uploadState);
+            tfLog.push(uploaded ? tf : `${tf}(unchanged)`);
+          } catch (uploadErr) {
+            if (tf === '1d') uploadState.failed1d = true;
+            if (tf === '1w') uploadState.failed1w = true;
+            throw uploadErr;
+          }
         }
-        emit(`[sync] Uploaded ${sym.id}: ${Object.keys(tfData).join(',')}`);
+        emit(`[sync] ${sym.id}: ${tfLog.join(',')}`);
       } catch (err) {
+        if (isFull) {
+          uploadState.failed1d = true;
+          uploadState.failed1w = true;
+        }
         emit(`[sync] WARNING ${sym.id} failed: ${describeErr(err)}`);
       }
     }
@@ -287,18 +391,37 @@ export default async ({ req, res, log, error }) => {
     {
       const snapNow = Date.now();
       let count = 0;
+      const snapBeforeFiles = uploadState.uploadedFiles;
+      const snapBeforeSkipped = uploadState.skippedFiles;
       for (const [symId, tfData] of Object.entries(klineMap)) {
         for (const [tf, bars] of Object.entries(tfData || {})) {
           if (!Array.isArray(bars) || bars.length === 0) continue;
+          if ((tf === '1d' && !allowUpload1d) || (tf === '1w' && !allowUpload1w)) continue;
           const lowerTf = FRVP_LOWER_TF[tf];
           const lowerBars = lowerTf && Array.isArray(tfData?.[lowerTf])
             ? getClosedKlines(tfData[lowerTf], lowerTf, snapNow)
             : null;
-          try { count += await uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, snapNow); }
-          catch (e) { emit(`[frvp-snap] WARNING ${symId}_${tf}: ${describeErr(e)}`); }
+          try { count += await uploadFrvpSnapshots(storage, symId, tf, bars, lowerBars, snapNow, uploadState); }
+          catch (e) {
+            if (tf === '1d') uploadState.failed1d = true;
+            if (tf === '1w') uploadState.failed1w = true;
+            emit(`[frvp-snap] WARNING ${symId}_${tf}: ${describeErr(e)}`);
+          }
         }
       }
-      emit(`[frvp-snap] Uploaded ${count} snapshot rows`);
+      if (isFull && allowUpload1d && !uploadState.failed1d) {
+        uploadState.hashes.__last_1d_day = currentUtcDay;
+        uploadState.dirty = true;
+      }
+      if (isFull && allowUpload1w && !uploadState.failed1w) {
+        uploadState.hashes.__last_1w_week = currentUtcWeek;
+        uploadState.dirty = true;
+      }
+      if (uploadState.dirty) {
+        await saveUploadHashes(tablesDB, uploadState.hashes, emit);
+      }
+      emit(`[frvp-snap] Uploaded ${count} snapshot rows (files=${uploadState.uploadedFiles - snapBeforeFiles} skipped=${uploadState.skippedFiles - snapBeforeSkipped})`);
+      emit(`[upload] Total uploaded=${uploadState.uploadedFiles} (${Math.round(uploadState.uploadedBytes / 1024)} KB), skipped=${uploadState.skippedFiles} (saved ${Math.round(uploadState.skippedBytes / 1024)} KB), throttled=${uploadState.throttledFiles}, failed1d=${uploadState.failed1d}, failed1w=${uploadState.failed1w}`);
     }
 
     await tablesDB.upsertRows({

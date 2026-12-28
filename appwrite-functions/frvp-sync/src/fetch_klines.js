@@ -205,18 +205,21 @@ async function yahooTo1d(symbol, range = '10y') {
 
 export async function fetchSymbolKlines(entry, { months = 12, only1h = false } = {}) {
   const nowMs = Date.now();
-  const startMs = nowMs - months * 30 * MS_PER_DAY;
+  // Anchor rolling lookback windows to UTC midnight so hourly runs don't drop
+  // the oldest bar every hour and bust upload content hashes during idle hours.
+  const todayUtcMs = Math.floor(nowMs / MS_PER_DAY) * MS_PER_DAY;
+  const startMs = todayUtcMs - months * 30 * MS_PER_DAY;
+  const start1hMs = todayUtcMs - 120 * MS_PER_DAY;
   const result = {};
 
   if (entry.source === 'binance') {
     if (only1h) {
-      const start1hMs = nowMs - 120 * MS_PER_DAY;
       result['1h'] = await fetchBinanceInterval(entry.symbol, '1h', start1hMs, nowMs);
       return result;
     }
-    const start1wMs = nowMs - TARGET_WEEKLY_BARS * 7 * MS_PER_DAY;
+    const start1wMs = todayUtcMs - TARGET_WEEKLY_BARS * 7 * MS_PER_DAY;
     const [k1h, k4h, k1dFull] = await Promise.all([
-      fetchBinanceInterval(entry.symbol, '1h', nowMs - 120 * MS_PER_DAY, nowMs),
+      fetchBinanceInterval(entry.symbol, '1h', start1hMs, nowMs),
       fetchBinanceInterval(entry.symbol, '4h', startMs, nowMs),
       fetchBinanceInterval(entry.symbol, '1d', start1wMs, nowMs),
     ]);
@@ -230,7 +233,7 @@ export async function fetchSymbolKlines(entry, { months = 12, only1h = false } =
   if (entry.source === 'yahoo') {
     if (only1h) {
       const k1h = await yahooTo1h(entry.symbol, Boolean(entry.includePrePost)).catch(() => []);
-      if (k1h.length > 0) result['1h'] = k1h.filter((b) => b.time >= nowMs - 120 * MS_PER_DAY);
+      if (k1h.length > 0) result['1h'] = k1h.filter((b) => b.time >= start1hMs);
       return result;
     }
     const [k4h, k1dFull, k1h] = await Promise.all([
@@ -238,7 +241,7 @@ export async function fetchSymbolKlines(entry, { months = 12, only1h = false } =
       yahooTo1d(entry.symbol),
       yahooTo1h(entry.symbol, Boolean(entry.includePrePost)).catch(() => []),
     ]);
-    if (k1h.length > 0) result['1h'] = k1h.filter((b) => b.time >= nowMs - 120 * MS_PER_DAY);
+    if (k1h.length > 0) result['1h'] = k1h.filter((b) => b.time >= start1hMs);
     result['4h'] = k4h.filter((b) => b.time >= startMs);
     result['1d'] = k1dFull.filter((b) => b.time >= startMs);
     result['1w'] = aggregateWeekly(k1dFull).slice(-TARGET_WEEKLY_BARS);
