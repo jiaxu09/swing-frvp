@@ -852,6 +852,18 @@ function initChart() {
     borderDownColor: "#f85149",
     wickUpColor: "#3fb950",
     wickDownColor: "#f85149",
+    // Keep the price scale fitted to the actual candle range (like TradingView),
+    // instead of letting FRVP price lines (createPriceLine, e.g. far-off 1W H/L)
+    // stretch the autoscale range and squeeze the candles into a small band.
+    autoscaleInfoProvider: () => {
+      if (!state.lastCandleRange) return null;
+      return {
+        priceRange: {
+          minValue: state.lastCandleRange.min,
+          maxValue: state.lastCandleRange.max,
+        },
+      };
+    },
   });
 
   for (const tf of TIMEFRAMES) {
@@ -888,6 +900,17 @@ function renderCandles() {
   const candleData = getActiveDisplayKlines().map(k => ({
     time: toLWTime(k.time), open: k.open, high: k.high, low: k.low, close: k.close,
   }));
+  if (candleData.length) {
+    let min = Infinity, max = -Infinity;
+    for (const k of candleData) {
+      if (k.low < min) min = k.low;
+      if (k.high > max) max = k.high;
+    }
+    const pad = (max - min) * 0.08 || max * 0.01 || 1;
+    state.lastCandleRange = { min: min - pad, max: max + pad };
+  } else {
+    state.lastCandleRange = null;
+  }
   state.candleSeries.setData(candleData);
 }
 
