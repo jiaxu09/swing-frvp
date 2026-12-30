@@ -832,7 +832,10 @@ function initChart() {
       vertLines: { color: "rgba(255, 255, 255, 0.045)" },
       horzLines: { color: "rgba(255, 255, 255, 0.045)" },
     },
-    rightPriceScale: { borderColor: "rgba(255, 255, 255, 0.10)" },
+    rightPriceScale: {
+      borderColor: "rgba(255, 255, 255, 0.10)",
+      scaleMargins: { top: 0.1, bottom: 0.1 },
+    },
     timeScale: {
       borderColor: "rgba(255, 255, 255, 0.10)",
       timeVisible: true,
@@ -852,18 +855,6 @@ function initChart() {
     borderDownColor: "#f85149",
     wickUpColor: "#3fb950",
     wickDownColor: "#f85149",
-    // Keep the price scale fitted to the actual candle range (like TradingView),
-    // instead of letting FRVP price lines (createPriceLine, e.g. far-off 1W H/L)
-    // stretch the autoscale range and squeeze the candles into a small band.
-    autoscaleInfoProvider: () => {
-      if (!state.lastCandleRange) return null;
-      return {
-        priceRange: {
-          minValue: state.lastCandleRange.min,
-          maxValue: state.lastCandleRange.max,
-        },
-      };
-    },
   });
 
   for (const tf of TIMEFRAMES) {
@@ -874,6 +865,9 @@ function initChart() {
         priceLineVisible: false,
         lastValueVisible: false,
         crosshairMarkerVisible: false,
+        // Exclude trendlines from Y-axis autoscale (like TradingView drawing tools)
+        // so distant 1d/1w lines don't stretch the scale and squeeze candles.
+        autoscaleInfoProvider: () => null,
       });
     }
   }
@@ -900,17 +894,6 @@ function renderCandles() {
   const candleData = getActiveDisplayKlines().map(k => ({
     time: toLWTime(k.time), open: k.open, high: k.high, low: k.low, close: k.close,
   }));
-  if (candleData.length) {
-    let min = Infinity, max = -Infinity;
-    for (const k of candleData) {
-      if (k.low < min) min = k.low;
-      if (k.high > max) max = k.high;
-    }
-    const pad = (max - min) * 0.08 || max * 0.01 || 1;
-    state.lastCandleRange = { min: min - pad, max: max + pad };
-  } else {
-    state.lastCandleRange = null;
-  }
   state.candleSeries.setData(candleData);
 }
 
